@@ -1,67 +1,24 @@
-import type { SelectionItem } from "@/shared/api";
 import { cn } from "@/utils/cn";
-import { socket } from "@/utils/socket";
 import { CardHoverPreview } from "./card-hover-preview";
 import { useGameAnimation } from "./contexts/game-animation";
 import { useGameContext } from "./contexts/game-context";
-import { usePromptContext } from "./contexts/prompt-context";
 import { useToastContext } from "./contexts/toast-context";
 import { Pile } from "./pile";
 import { useLanguageContext } from "../contexts/language-context";
 import { discardCardCheat } from "./cheats";
+import { usePlayLootCard } from "./use-play-loot-card";
 
 export const Hand = () => {
   const { state, isHandUp, setIsHandUp, isCheatViewOpen, cheatRemovableCards } =
     useGameContext();
-  const { toast, block } = useToastContext();
-  const { addPrompt, removePrompt } = usePromptContext();
+  const { block } = useToastContext();
   const { registerMeHandCardEl } = useGameAnimation();
-  const { ts, t, translateError } = useLanguageContext();
+  const { t } = useLanguageContext();
 
-  const playCard = (index: number, selections: SelectionItem[] = []) => {
+  const playLootCard = usePlayLootCard();
+  const playCard = (index: number) => {
     setIsHandUp(false);
-    socket.emit(
-      "activate",
-      { index, effectIndex: "tap", targetChoices: selections, type: "hand" },
-      (response) => {
-        switch (response.status) {
-          case 200:
-            if (response.response.complete) {
-            } else if (response.response.options.length === 0) {
-              toast(
-                "error",
-                t("gameStep.play.errorToast.title"),
-                t("gameStep.noOptionsAvailable"),
-              );
-            } else {
-              const promptId = `card-play-${index}-${selections.length}-${Date.now()}`;
-              addPrompt({
-                promptId,
-                isUnique: false,
-                prompt: ts(response.response.description),
-                options: response.response.options,
-                minCount: response.response.min,
-                maxCount: response.response.max,
-                onSubmit: (additionalSelections) => {
-                  playCard(index, [...selections, ...additionalSelections]);
-                  removePrompt(promptId);
-                },
-                onCancel: () => {
-                  removePrompt(promptId);
-                },
-              });
-            }
-            break;
-          case 400:
-            toast(
-              "error",
-              t("gameStep.play.errorToast.title"),
-              translateError(response.error),
-            );
-            break;
-        }
-      },
-    );
+    playLootCard("hand", index);
   };
 
   const targetableCards = state.me.hand
@@ -76,61 +33,67 @@ export const Hand = () => {
         )}
         onMouseEnter={() => setIsHandUp(true)}
         onMouseLeave={() => setIsHandUp(false)}>
-        {state.me.hand.map((card, index) => (
-          <div
-            key={card.slug}
-            ref={(el) => registerMeHandCardEl(card.globalId, el)}>
-            <Pile
-              cheats={
-                isCheatViewOpen
-                  ? {
-                      discard: cheatRemovableCards.has(card.globalId)
-                        ? () => discardCardCheat(card)
-                        : undefined,
-                    }
-                  : undefined
-              }
-              globalId={card.globalId}
-              cards={[{ slug: card.slug }]}
-              className={cn(
-                "transition-transform",
-                state.me.capabilities.useLoot === true
-                  ? "cursor-pointer"
-                  : "cursor-not-allowed",
-              )}
-              topCardClassName="shadow-lg/30"
-              enableRandomRotation={false}
-              onHoverPopover={() => (
-                <CardHoverPreview
-                  card={card}
-                  effectTextNumbers={card.effectTextNumbers}
-                  orientation={card.orientation}
-                  tooltip={{
-                    capable: state.me.capabilities.useLoot && card.canBePlayed,
-                    title: t("gameStep.play.blockedTooltip.title"),
-                  }}
-                />
-              )}
-              onClickTopCardHotkey={
-                targetableCards.includes(card.slug)
-                  ? `${(targetableCards.indexOf(card.slug) + 1) % 10},shift+${(targetableCards.indexOf(card.slug) + 1) % 10}`
-                  : undefined
-              }
-              disabled={
-                state.me.capabilities.useLoot !== true ||
-                card.canBePlayed !== true
-              }
-              onClickTopCard={() =>
-                block(
-                  t("gameStep.play.blockedTooltip.title"),
-                  state.me.capabilities.useLoot && card.canBePlayed,
-                  () => playCard(index),
-                )
-              }
-              size={200}
-            />
-          </div>
-        ))}
+        {state.me.hand.map((card, index) => {
+          // A free play doesn't use a loot play, so useLoot (no loot play left...) doesn't apply to it:
+          // the server already checked it can be played in canBePlayed.
+          const capable =
+            card.free !== undefined || state.me.capabilities.useLoot === true
+              ? card.canBePlayed
+              : state.me.capabilities.useLoot;
+          return (
+            <div
+              key={card.globalId}
+              ref={(el) => registerMeHandCardEl(card.globalId, el)}>
+              <Pile
+                cheats={
+                  isCheatViewOpen
+                    ? {
+                        discard: cheatRemovableCards.has(card.globalId)
+                          ? () => discardCardCheat(card)
+                          : undefined,
+                      }
+                    : undefined
+                }
+                globalId={card.globalId}
+                cards={[{ slug: card.slug }]}
+                className={cn(
+                  "transition-transform",
+                  capable === true ? "cursor-pointer" : "cursor-not-allowed",
+                )}
+                topCardClassName={cn(
+                  "shadow-lg/30",
+                  // Free play granted by another card: it doesn't use a loot play.
+                  card.free !== undefined &&
+                    "outline-[0.3em] outline-green-300",
+                )}
+                enableRandomRotation={false}
+                onHoverPopover={() => (
+                  <CardHoverPreview
+                    card={card}
+                    effectTextNumbers={card.effectTextNumbers}
+                    orientation={card.orientation}
+                    tooltip={{
+                      capable,
+                      title: t("gameStep.play.blockedTooltip.title"),
+                    }}
+                  />
+                )}
+                onClickTopCardHotkey={
+                  targetableCards.includes(card.slug)
+                    ? `${(targetableCards.indexOf(card.slug) + 1) % 10},shift+${(targetableCards.indexOf(card.slug) + 1) % 10}`
+                    : undefined
+                }
+                disabled={capable !== true}
+                onClickTopCard={() =>
+                  block(t("gameStep.play.blockedTooltip.title"), capable, () =>
+                    playCard(index),
+                  )
+                }
+                size={200}
+              />
+            </div>
+          );
+        })}
       </div>
     </div>
   );

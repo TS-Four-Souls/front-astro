@@ -3,6 +3,7 @@ import { Card } from "./card";
 import { usePopoverContext } from "./contexts/popover-context";
 import { useRevealGesture } from "./use-reveal-gesture";
 import { useLanguageContext } from "../contexts/language-context";
+import { cn } from "@/utils/cn";
 
 interface Props {
   pendingSelection: pendingSelectionDetail;
@@ -87,6 +88,8 @@ const PopoverIcon = ({ pendingSelection }: Props) => {
           draggable={false}
         />
       );
+    case "infiniteLoop":
+      return <InfiniteLoopIcon className="size-24 text-6xl" />;
     default: {
       const { card, visualEffectBox } = pendingSelection.reason;
       return (
@@ -101,6 +104,25 @@ const PopoverIcon = ({ pendingSelection }: Props) => {
     }
   }
 };
+
+/** No artwork for this reason yet: an infinity sign on the same tile as the other icons. */
+const InfiniteLoopIcon = ({
+  className,
+  style,
+}: {
+  className?: string;
+  style?: React.CSSProperties;
+}) => (
+  <div
+    aria-label="infinite loop"
+    className={cn(
+      "flex shrink-0 place-content-center place-items-center rounded-[20%] bg-taupe-700 leading-none font-bold text-white select-none",
+      className,
+    )}
+    style={style}>
+    ∞
+  </div>
+);
 
 const Icon = ({
   pendingSelection,
@@ -155,6 +177,13 @@ const Icon = ({
           className="size-10 shrink-0 rounded-[20%] border-[0.15em] bg-taupe-700"
           style={{ borderColor: player.color }}
           draggable={false}
+        />
+      );
+    case "infiniteLoop":
+      return (
+        <InfiniteLoopIcon
+          className="size-10 border-[0.15em] text-2xl"
+          style={{ borderColor: player.color }}
         />
       );
     default: {

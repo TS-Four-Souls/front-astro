@@ -11,6 +11,7 @@ import { History } from "./history";
 import { Pile } from "./pile";
 import { Stack } from "./stack";
 import { usePileDetails } from "./use-pile-details";
+import { usePlayLootCard } from "./use-play-loot-card";
 import { useLanguageContext } from "../contexts/language-context";
 import {
   cheatDrawLoot,
@@ -30,6 +31,12 @@ export const Center = () => {
   const { translateError, t, ts } = useLanguageContext();
   const { isCheatViewOpen, cheatRemovableCards } = useGameContext();
   const cheatServices = { addPrompt, removePrompt, toast, t, translateError };
+  const playLootCard = usePlayLootCard();
+  const topLootCard = state.loot.firstCardLootDeck;
+  const topLootCardCapable =
+    state.me.capabilities.useLoot !== true || topLootCard === undefined
+      ? state.me.capabilities.useLoot
+      : topLootCard.canBePlayed;
   const {
     registerLootDeckEl,
     registerTreasureDeckEl,
@@ -303,8 +310,32 @@ export const Center = () => {
             }
             globalId={SpecialGlobalIds.Loot}
             cards={Array.from({ length: state.loot.deckSize }).map(
-              () => CardType.LootCard,
+              (_, index) =>
+                index === state.loot.deckSize - 1 && topLootCard
+                  ? topLootCard
+                  : CardType.LootCard,
             )}
+            {...(topLootCard
+              ? {
+                  disabled: topLootCardCapable !== true,
+                  onClickTopCard: () =>
+                    block(
+                      t("gameStep.play.blockedTooltip.title"),
+                      topLootCardCapable,
+                      () => playLootCard("topLootCard", 0),
+                    ),
+                  onHoverPopover: () => (
+                    <CardHoverPreview
+                      card={topLootCard}
+                      effectTextNumbers={topLootCard.effectTextNumbers}
+                      tooltip={{
+                        capable: topLootCardCapable,
+                        title: t("gameStep.play.blockedTooltip.title"),
+                      }}
+                    />
+                  ),
+                }
+              : {})}
           />
         </div>
       </div>

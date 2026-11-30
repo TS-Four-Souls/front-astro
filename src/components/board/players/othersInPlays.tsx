@@ -6,6 +6,7 @@ import { useLanguageContext } from "@/components/contexts/language-context";
 import { useToastContext } from "../contexts/toast-context";
 import { useGameContext } from "../contexts/game-context";
 import { socket } from "@/utils/socket";
+import { useActivateInPlayCard } from "./use-activate-in-play-card";
 
 interface OthersInPlaysProps {
   cards: InPlayCard[];
@@ -17,6 +18,7 @@ export const OthersInPlays = ({ cards, player }: OthersInPlaysProps) => {
   const { t, translateError } = useLanguageContext();
   const { toast, block } = useToastContext();
   const { state } = useGameContext();
+  const activateInPlayCard = useActivateInPlayCard();
 
   const onTargetableCardClick = (card: InPlayCard) => {
     socket.emit("attackMonster", { card }, (response) => {
@@ -33,6 +35,19 @@ export const OthersInPlays = ({ cards, player }: OthersInPlaysProps) => {
     if (card === undefined) {
       return <div key={`empty-${index}`} className="h-full w-full" />;
     }
+    const inPlayIndex = player.inPlay.indexOf(card);
+    const activatable =
+      inPlayIndex !== -1 &&
+      card.effects !== undefined &&
+      card.effects.length > 0;
+    const activate = () =>
+      block(t("capability.cannotActivate"), card.capabilities.activate, () =>
+        activateInPlayCard(card, {
+          type: "inPlay",
+          index: inPlayIndex,
+          ownerId: player.name,
+        }),
+      );
     const attackRequirement = state.me.attackRequirements.find(
       (requirement) =>
         requirement.target !== "topDeck" &&
@@ -66,7 +81,11 @@ export const OthersInPlays = ({ cards, player }: OthersInPlaysProps) => {
             },
           ]}
           disabled={
-            card.stats ? card.stats.capabilities.targetable !== true : undefined
+            activatable
+              ? card.capabilities.activate !== true
+              : card.stats
+                ? card.stats.capabilities.targetable !== true
+                : undefined
           }
           onHoverPopover={() => (
             <CardHoverPreview
@@ -77,35 +96,42 @@ export const OthersInPlays = ({ cards, player }: OthersInPlaysProps) => {
               counters={card.counters}
               isEternal={card.eternal}
               tooltip={
-                card.stats
-                  ? [
-                      {
-                        capable: card.stats.capabilities.targetable,
-                        title: t("gameStep.attack.blockedTooltip.title"),
-                      },
-                      {
-                        enabled: attackRequirement !== undefined,
-                        title: t("gameStep.attack.requiredTooltip.title"),
-                        content:
-                          attackRequirement &&
-                          t("gameStep.attack.requiredTooltip.message", {
-                            card: attackRequirement.source.nameKey,
-                          }),
-                      },
-                    ]
-                  : undefined
+                activatable
+                  ? {
+                      title: t("gameStep.activate.blockedTooltip.title"),
+                      capable: card.capabilities.activate,
+                    }
+                  : card.stats
+                    ? [
+                        {
+                          capable: card.stats.capabilities.targetable,
+                          title: t("gameStep.attack.blockedTooltip.title"),
+                        },
+                        {
+                          enabled: attackRequirement !== undefined,
+                          title: t("gameStep.attack.requiredTooltip.title"),
+                          content:
+                            attackRequirement &&
+                            t("gameStep.attack.requiredTooltip.message", {
+                              card: attackRequirement.source.nameKey,
+                            }),
+                        },
+                      ]
+                    : undefined
               }
             />
           )}
           onClickTopCard={
-            card.stats
-              ? () =>
-                  block(
-                    t("gameStep.attack.blockedTooltip.title"),
-                    card.stats!.capabilities.targetable,
-                    () => onTargetableCardClick(card),
-                  )
-              : undefined
+            activatable
+              ? activate
+              : card.stats
+                ? () =>
+                    block(
+                      t("gameStep.attack.blockedTooltip.title"),
+                      card.stats!.capabilities.targetable,
+                      () => onTargetableCardClick(card),
+                    )
+                : undefined
           }
         />
       </div>
