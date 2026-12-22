@@ -3,7 +3,7 @@ import type { Player, PlayerMe } from "@/shared/api";
 import { cn } from "@/utils/cn";
 import { HotkeyScope } from "@/utils/hotkey";
 import { socket } from "@/utils/socket";
-import { useRef, useState } from "react";
+import { useRef, useState, type CSSProperties } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import { ImgButton } from "../button";
 import { Card } from "./card";
@@ -39,6 +39,7 @@ export const PlayerStats = ({ player, className }: PlayerStatsProps) => {
   const { name, color, coins, souls, soulCards } = player;
 
   const isMe = state.me.name === name;
+  const isTheirTurn = state.turn === name;
   const canUseEmotes = isMe && !isSpectator;
   const [isEmoteWheelOpen, setIsEmoteWheelOpen] = useState(false);
   const displayedEmote = useDisplayedEmote(name);
@@ -249,7 +250,7 @@ export const PlayerStats = ({ player, className }: PlayerStatsProps) => {
         )}
         <p
           className={cn(
-            "text-stroke inline-flex place-items-center gap-1 text-center font-alt-stats font-bold uppercase",
+            "text-stroke relative isolate inline-flex place-items-center gap-1 text-center font-alt-stats font-bold uppercase",
             canUseEmotes || player.capabilities.canSwitchTo === true
               ? "cursor-pointer transition-transform duration-100 hover:scale-108"
               : "cursor-not-allowed",
@@ -264,6 +265,13 @@ export const PlayerStats = ({ player, className }: PlayerStatsProps) => {
             }
             onSwitchToCopyPress();
           }}>
+          {isTheirTurn && (
+            <span
+              aria-hidden
+              className="turn-glow"
+              style={{ "--turn-color": color } as CSSProperties}
+            />
+          )}
           {canUseEmotes && (
             <img
               src="/input-prompts/keyboard_r_outline.svg"

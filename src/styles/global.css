@@ -146,6 +146,92 @@ textarea,
   }
 }
 
+/* Active-turn highlight behind a player's name */
+@keyframes turnGlowPulse {
+  0%,
+  100% {
+    opacity: 0.55;
+    scale: 1;
+  }
+  50% {
+    opacity: 1;
+    scale: 1.12;
+  }
+}
+
+.turn-glow {
+  position: absolute;
+  inset: -0.35em -0.8em;
+  z-index: -1;
+  border-radius: 9999px;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse at center,
+    rgb(255 255 255 / 0.85) 0%,
+    color-mix(in srgb, var(--turn-color, white) 70%, transparent) 45%,
+    transparent 72%
+  );
+  animation: turnGlowPulse 1.4s ease-in-out infinite;
+}
+
+/* Center-screen banner when a new turn starts */
+@keyframes turnBannerIn {
+  0% {
+    opacity: 0;
+    scale: 0.6;
+  }
+  14% {
+    opacity: 1;
+    scale: 1.08;
+  }
+  24% {
+    scale: 1;
+  }
+  80% {
+    opacity: 1;
+    scale: 1;
+  }
+  100% {
+    opacity: 0;
+    scale: 1.08;
+  }
+}
+
+@keyframes turnBannerBand {
+  0% {
+    opacity: 0;
+    scale: 1 0;
+  }
+  14%,
+  80% {
+    opacity: 1;
+    scale: 1 1;
+  }
+  100% {
+    opacity: 0;
+    scale: 1 0.6;
+  }
+}
+
+.turn-banner-content {
+  animation: turnBannerIn var(--turn-banner-duration, 1.8s) ease-out both;
+}
+
+.turn-banner-band {
+  animation: turnBannerBand var(--turn-banner-duration, 1.8s) ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .turn-glow {
+    animation: none;
+    opacity: 0.85;
+  }
+  .turn-banner-content,
+  .turn-banner-band {
+    animation-name: none;
+  }
+}
+
 @keyframes planetariumBackground {
   from {
     background-position:

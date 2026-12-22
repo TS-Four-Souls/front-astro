@@ -11,6 +11,7 @@ import { useGameAnimation } from "./contexts/game-animation";
 import { Button } from "../button";
 import { HotkeyScope } from "@/utils/hotkey";
 import { useLanguageContext } from "../contexts/language-context";
+import { TurnBanner } from "./turn-banner";
 
 export const Board = () => {
   const { state } = useGameContext();
@@ -64,6 +65,7 @@ export const Board = () => {
               className="pointer-events-none absolute inset-0 z-50"
             />
           </div>
+          <TurnBanner />
           {zoomed && (
             <div className="pointer-events-none absolute inset-x-0 bottom-8 flex justify-center">
               <div data-reset-view className="pointer-events-auto">
