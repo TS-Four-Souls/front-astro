@@ -164,13 +164,15 @@ export const Center = () => {
           promptId,
           isUnique: false,
           prompt: t("gameStep.attack.popup.title"),
+          // `index` must be the real slot index (the server covers that slot), so number the
+          // slots before leaving out the indomitable monsters.
           options: state.monsters.inPlay
-            .filter((c) => !c.top.indomitable)
             .map((card, index) => ({
-              type: "card",
+              type: "card" as const,
               payload: card.top,
               index,
-            })),
+            }))
+            .filter((option) => !option.payload.indomitable),
           minCount: 1,
           maxCount: 1,
           onSubmit: function (selections): void {

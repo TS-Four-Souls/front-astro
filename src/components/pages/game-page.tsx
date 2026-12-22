@@ -5,7 +5,7 @@ import {
 } from "@/shared/api";
 import { socket } from "@/utils/socket";
 import { storage } from "@/utils/storage";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Board } from "../board/board";
 import { BoardScaleProvider } from "../board/contexts/board-scale-context";
 import { BoardSelectionProvider } from "../board/contexts/board-selection-context";
@@ -41,7 +41,31 @@ export const GamePage = () => {
     "entry" | "join"
   >("entry");
 
+  // The socket listeners are registered once; read the translation and toast functions
+  // through a ref so they follow language changes instead of keeping the first render's.
+  const latest = useRef({
+    t,
+    ts,
+    translateError,
+    toast,
+    dismissAll,
+    clearPrompts,
+  });
+  latest.current = { t, ts, translateError, toast, dismissAll, clearPrompts };
+
   useEffect(() => {
+    // The room we were in is gone (pruned while we were disconnected, server restarted…):
+    // leave it instead of showing a board that no longer accepts actions.
+    function onRejoinFailed(error: Parameters<typeof translateError>[0]) {
+      const message = latest.current.translateError(error);
+      console.log("[🔌 Socket] Failed to rejoin", message);
+      storage.removeItem("roomId");
+      storage.removeItem("userId");
+      setRoom(null);
+      setShowSpectatorJoinPopup(false);
+      latest.current.toast("error", message, "");
+    }
+
     function onConnect() {
       console.log("[🔌 Socket] Connected to socket");
 
@@ -53,20 +77,12 @@ export const GamePage = () => {
           "enterRoom",
           { type: "rejoin", roomId, userId },
           (response) => {
-            if (response.status === 400)
-              console.log(
-                "[🔌 Socket] Failed to join as user",
-                translateError(response.error),
-              );
+            if (response.status === 400) onRejoinFailed(response.error);
           },
         );
       } else if (roomId) {
         socket.emit("enterRoom", { type: "spectate", roomId }, (response) => {
-          if (response.status === 400)
-            console.log(
-              "[🔌 Socket] Failed to rejoin as spectator",
-              translateError(response.error),
-            );
+          if (response.status === 400) onRejoinFailed(response.error);
         });
       }
       setTryingToRejoin(false);
@@ -101,6 +117,7 @@ export const GamePage = () => {
     }
 
     function onGameQuit(userId: string) {
+      const { t, toast, dismissAll, clearPrompts } = latest.current;
       clearPrompts();
       dismissAll();
       toast(
@@ -131,6 +148,7 @@ export const GamePage = () => {
 
     function onRoomBroadcast(broadcast: RoomBroadcast) {
       console.log("[🔌 Socket] Room broadcast", broadcast);
+      const { toast, ts } = latest.current;
       toast(broadcast.type, ts(broadcast.title), ts(broadcast.message));
     }
 
@@ -145,6 +163,9 @@ export const GamePage = () => {
     socket.on("on:room:gameover", onGameOver);
     socket.onAnyOutgoing(onAnyOutgoing);
     socket.onAny(onAnyIncoming);
+    // The socket connects on import: if that finished before this effect ran, the
+    // "connect" event is already past and would never take us off the loading screen.
+    if (socket.connected) onConnect();
 
     return () => {
       socket.off("connect", onConnect);

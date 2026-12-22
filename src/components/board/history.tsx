@@ -66,7 +66,11 @@ export const History = () => {
           ref={scrollViewRef}
           className="no-scrollbar relative flex grow flex-col items-center gap-1.5 overflow-y-auto p-2 transition-colors duration-300">
           {displayedHistory.map((element, index) => (
-            <StackElementIcon key={index} element={element} />
+            // Key by position from the oldest entry: newest-first indexes shift on every new entry.
+            <StackElementIcon
+              key={state.history.length - index}
+              element={element}
+            />
           ))}
         </div>
         <Button

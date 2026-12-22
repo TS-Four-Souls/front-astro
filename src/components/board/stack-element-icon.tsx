@@ -492,8 +492,8 @@ export const SelectionsList = ({
         ) : (
           <ol className="flex list-decimal flex-col gap-2 pr-4 pl-6 text-left font-bold text-taupe-300 marker:font-normal marker:text-taupe-400">
             {selections.map((target, index) => (
-              <li className="pl-2">
-                <SelectionContent key={index} selection={target} />
+              <li key={index} className="pl-2">
+                <SelectionContent selection={target} />
               </li>
             ))}
           </ol>
@@ -551,7 +551,7 @@ export const SelectionContent = ({
             player: selection.payload.player.nameKey,
           });
         case "diceWillRoll":
-          return t("gameStep.stack.stackElement.endOfTurn", {
+          return t("gameStep.stack.stackElement.diceWillRoll", {
             player: selection.payload.issuer.nameKey,
           });
       }

@@ -1,7 +1,8 @@
 {
   "extends": "astro/tsconfigs/strict",
   "include": [".astro/types.d.ts", "**/*"],
-  "exclude": ["dist"],
+  "files": ["data/translations/translation.d.ts"],
+  "exclude": ["dist", "data"],
   "compilerOptions": {
     "types": ["bun"],
     "jsx": "react-jsx",

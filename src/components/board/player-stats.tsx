@@ -121,7 +121,7 @@ export const PlayerStats = ({ player, className }: PlayerStatsProps) => {
 
     const promptId = `coin-prompt-${Date.now()}`;
     addPrompt<{ type: "number"; payload: number }>({
-      promptId: `coin-prompt-${Date.now()}`,
+      promptId,
       isUnique: false,
       prompt: t("gameStep.giveCoins.popup.title"),
       options: Array.from({ length: state.me.coins }, (_, index) => ({

@@ -69,6 +69,15 @@ export const entityTypeSchema = identifierTypeSchema.extend({
 });
 export type EntityType = z.infer<typeof entityTypeSchema>;
 
+/**
+ * Who deals damage or kills (the "from" of damage and deaths on the stack): an entity, or the game itself
+ * ("X takes damage", "X dies"), shown with the identity of the card whose ability it is.
+ */
+export const damageDealerTypeSchema = entityTypeSchema.extend({
+  type: z.union([entityTypeSchema.shape.type, z.literal("game")]),
+});
+export type DamageDealerType = z.infer<typeof damageDealerTypeSchema>;
+
 const cardSchema = identifierTypeSchema;
 export type Card = z.infer<typeof cardSchema>;
 
@@ -405,7 +414,7 @@ export type DiceWillRollJson = z.infer<typeof diceWillRollJsonSchema>;
 const deathOnStackJsonSchema = z.object({
   type: z.literal("death"),
   receiver: entityTypeSchema,
-  from: entityTypeSchema,
+  from: damageDealerTypeSchema,
   source: z.union([z.lazy(() => diceRollJsonSchema), identifierTypeSchema]),
   visualEffectBox: VisualEffectBoxSchema.optional(),
   id: z.number(),
@@ -433,7 +442,7 @@ export type EndOfTurnJson = z.infer<typeof endOfTurnJsonSchema>;
 const damageOnStackJsonSchema = z.object({
   type: z.literal("damage"),
   receiver: entityTypeSchema,
-  from: entityTypeSchema,
+  from: damageDealerTypeSchema,
   damage: z.number(),
   source: z.union([z.lazy(() => diceRollJsonSchema), identifierTypeSchema]),
   visualEffectBox: VisualEffectBoxSchema.optional(),

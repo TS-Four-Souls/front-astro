@@ -45,6 +45,8 @@ export const MainMenu = () => {
               );
             }
           });
+        } else {
+          removePrompt(promptId);
         }
       },
       onCancel: () => {

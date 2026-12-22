@@ -66,6 +66,8 @@ export const AdminPage = () => {
     socket.on("on:admin:changed", onAdminChanged);
     socket.onAnyOutgoing(onAnyOutgoing);
     socket.onAny(onAnyIncoming);
+    // Connected before this effect ran: the "connect" event will not come again.
+    if (socket.connected) onConnect();
 
     return () => {
       socket.off("connect", onConnect);

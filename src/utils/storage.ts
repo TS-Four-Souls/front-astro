@@ -4,10 +4,26 @@ interface Storage {
   removeItem: (key: string) => void;
 }
 
+// localStorage throws (SecurityError) when the browser blocks site storage, e.g. with
+// "block all cookies": behave as if nothing is stored rather than crashing the page.
 const browserStorage: Storage = {
-  getItem: (key) => localStorage.getItem(key),
-  setItem: (key, value) => localStorage.setItem(key, value),
-  removeItem: (key) => localStorage.removeItem(key),
+  getItem: (key) => {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  setItem: (key, value) => {
+    try {
+      localStorage.setItem(key, value);
+    } catch {}
+  },
+  removeItem: (key) => {
+    try {
+      localStorage.removeItem(key);
+    } catch {}
+  },
 };
 
 const nodeStorage: Storage = {
