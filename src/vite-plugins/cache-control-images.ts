@@ -10,7 +10,9 @@ export function cacheControlImages(): Plugin {
     /* For development */
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
-        const pathname = (req.url ?? "").split("?")[0];
+        // Node's http typings aren't loaded in this project, so type `url` locally.
+        const { url } = req as { url?: string };
+        const pathname = (url ?? "").split("?")[0];
         if (pathname.startsWith(IMAGE_PREFIX)) {
           res.setHeader("Cache-Control", CACHE_CONTROL);
         }
