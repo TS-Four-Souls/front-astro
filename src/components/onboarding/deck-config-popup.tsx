@@ -303,6 +303,20 @@ export const DeckConfigPopup = ({
                 active={extensionFilters["r-"]}
               />
             )}
+            {gameParameters.decksConfig.useBOXCards && (
+              <Button
+                onClick={() => switchExtensionFilter("box-")}
+                label={<SetIcon set="box" className="size-5" />}
+                active={extensionFilters["box-"]}
+              />
+            )}
+            {gameParameters.decksConfig.useRWZCards && (
+              <Button
+                onClick={() => switchExtensionFilter("rwz-")}
+                label={<SetIcon set="rwz" className="size-5" />}
+                active={extensionFilters["rwz-"]}
+              />
+            )}
           </div>
           <Button
             onClick={() => switchCustomFilter("minimumPlayers: 3")}
