@@ -1,5 +1,5 @@
 import { cn } from "@/utils/cn";
-import { HotkeyScope, shouldUseKey } from "@/utils/hotkey";
+import { buttonHotkeyHandler, HotkeyScope, shouldUseKey } from "@/utils/hotkey";
 import { useHotkeys } from "react-hotkeys-hook";
 import { type Tooltip, useTooltip } from "./board/use-tooltip";
 import { isMouseHoverEvent } from "./board/use-reveal-gesture";
@@ -70,10 +70,11 @@ export const Button = ({
   type = undefined,
   tooltip,
 }: ButtonProps) => {
-  useHotkeys(hotkey ?? "enter", () => onClick?.(), {
+  useHotkeys(hotkey ?? "enter", buttonHotkeyHandler(onClick), {
     scopes: hotkeyScope,
     enabled: onClick !== undefined && hotkey !== undefined,
     useKey: shouldUseKey(hotkey ?? ""),
+    preventDefault: true,
   });
 
   const { revealProps } = useTooltip(tooltip);
@@ -145,10 +146,11 @@ export const ImgButton = ({
   type = undefined,
   tooltip: tooltipProps,
 }: ImgButtonProps) => {
-  useHotkeys(hotkey ?? "enter", () => onClick?.(), {
+  useHotkeys(hotkey ?? "enter", buttonHotkeyHandler(onClick), {
     scopes: hotkeyScope,
     enabled: onClick !== undefined && hotkey !== undefined,
     useKey: shouldUseKey(hotkey ?? ""),
+    preventDefault: true,
   });
 
   const tooltip = useMemo<Tooltip | undefined>(() => {

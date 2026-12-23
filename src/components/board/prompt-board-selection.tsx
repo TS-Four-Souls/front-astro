@@ -81,7 +81,7 @@ export const PromptBoardSelection = ({
             selectedOptions.length < minCount ||
             selectedOptions.length > maxCount
           }
-          hotkey="enter"
+          hotkey="space"
           hotkeyScope={[HotkeyScope.Selection]}
         />
       </div>

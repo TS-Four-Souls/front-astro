@@ -216,7 +216,7 @@ export const PromptPopup = ({
           }
           className="shrink-0"
           theme="onLight"
-          hotkey="enter"
+          hotkey="space"
           hotkeyScope={[HotkeyScope.Popup]}
           label={t("common.submitButton")}
         />
