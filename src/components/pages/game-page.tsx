@@ -5,6 +5,7 @@ import {
 } from "@/shared/api";
 import { socket } from "@/utils/socket";
 import { storage } from "@/utils/storage";
+import { syncCustomSets } from "@/utils/customCards";
 import { useEffect, useRef, useState } from "react";
 import { Board } from "../board/board";
 import { BoardScaleProvider } from "../board/contexts/board-scale-context";
@@ -102,6 +103,7 @@ export const GamePage = () => {
 
     function onRoomChanged(room: Room | null) {
       console.log("[🔌 Socket] Room changed", room);
+      syncCustomSets(room);
       setRoom(room);
       if (room?.id) {
         storage.setItem("roomId", room.id);

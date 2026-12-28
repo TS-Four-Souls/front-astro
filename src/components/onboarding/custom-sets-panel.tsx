@@ -1,0 +1,148 @@
+/**
+ * Custom sets of the room (CUSTOM_CARDS_PLAN.md §8): the host uploads `.fscards` files, turns sets on and off
+ * and removes them; everyone can browse their cards.
+ * UI text is English for now: translations of this panel come with M8.
+ */
+import type { CustomSetIssue } from "@/shared/customCards";
+import { CUSTOM_SET_FILE_EXTENSION } from "@/shared/customCards";
+import type { Room } from "@/shared/api";
+import { cn } from "@/utils/cn";
+import { uploadCustomSet, useCustomSets, type LoadedCustomSet } from "@/utils/customCards";
+import { socket } from "@/utils/socket";
+import { useRef, useState } from "react";
+import { CardImage } from "../board/card";
+import { useToastContext } from "../board/contexts/toast-context";
+import { Button } from "../button";
+import { useLanguageContext } from "../contexts/language-context";
+import { Popup } from "../popup";
+
+export const CustomSetsPanel = ({ room, canEdit }: { room: Room; canEdit: boolean }) => {
+  const sets = useCustomSets();
+  const { toast } = useToastContext();
+  const { translateError } = useLanguageContext();
+  const input = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [rejected, setRejected] = useState<{ file: string; error: string; issues: CustomSetIssue[] } | null>(null);
+  const [viewing, setViewing] = useState<LoadedCustomSet | null>(null);
+
+  async function onFileSelected(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setUploading(true);
+    setRejected(null);
+    const response = await uploadCustomSet(room.id, file);
+    setUploading(false);
+    if (response.status === 200) {
+      toast("success", "Custom set added", "Deck counts were reset to their defaults.");
+    } else {
+      setRejected({ file: file.name, error: response.error, issues: response.issues ?? [] });
+    }
+  }
+
+  function setEnabled(setId: string, enabled: boolean) {
+    socket.emit("setCustomSetEnabled", { setId, enabled }, (response) => {
+      if (response.status !== 200) toast("error", "Custom set", translateError(response.error));
+    });
+  }
+
+  function remove(setId: string) {
+    socket.emit("removeCustomSet", setId, (response) => {
+      if (response.status !== 200) toast("error", "Custom set", translateError(response.error));
+    });
+  }
+
+  if (!canEdit && sets.length === 0) return null;
+
+  return (
+    <div className="mb-12">
+      <div className="flex items-center justify-between gap-4">
+        <h3 className="font-main text-xl font-bold">Custom cards</h3>
+        {canEdit && (
+          <>
+            <Button
+              label={uploading ? "Uploading…" : "Add a custom set"}
+              theme="onSpace"
+              disabled={uploading}
+              onClick={() => input.current?.click()}
+            />
+            <input ref={input} type="file" accept={`${CUSTOM_SET_FILE_EXTENSION},.zip`} className="hidden" onChange={onFileSelected} />
+          </>
+        )}
+      </div>
+
+      {sets.length > 0 && (
+        <ul className="mt-4 flex flex-col gap-3">
+          {sets.map((set) => (
+            <li key={set.summary.id} className="flex items-center gap-4 rounded-md border border-space-400 p-3">
+              <input
+                type="checkbox"
+                aria-label={`Play with ${set.summary.name}`}
+                checked={set.summary.enabled}
+                disabled={!canEdit}
+                onChange={(e) => setEnabled(set.summary.id, e.target.checked)}
+                className="size-5 accent-amber-400"
+              />
+              <div className="min-w-0 flex-1">
+                <p className={cn("truncate font-bold", !set.summary.enabled && "opacity-50")}>{set.summary.name}</p>
+                <p className="truncate text-sm opacity-70">
+                  {set.summary.cardCount} cards
+                  {set.summary.author ? ` · by ${set.summary.author}` : ""} · {set.summary.languages.join(", ")}
+                </p>
+              </div>
+              <Button label="View" theme="onSpace" disabled={!set.catalogue} onClick={() => setViewing(set)} />
+              {canEdit && <Button label="Remove" theme="onSpace" onClick={() => remove(set.summary.id)} />}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {rejected && (
+        <div className="mt-4 rounded-md border border-red-400 p-3 text-sm" role="alert">
+          <div className="flex items-start justify-between gap-4">
+            <p className="font-bold">
+              {rejected.file}: {rejected.error}
+            </p>
+            <button type="button" className="opacity-70 hover:opacity-100" onClick={() => setRejected(null)} aria-label="Dismiss">
+              ✕
+            </button>
+          </div>
+          {rejected.issues.length > 0 && (
+            <ul className="mt-2 max-h-48 list-disc overflow-auto pl-5">
+              {rejected.issues.map((issue, i) => (
+                <li key={i}>
+                  {issue.cardId && <span className="font-bold">{issue.cardId}</span>}
+                  {issue.path && <span className="opacity-70"> ({issue.path})</span>}: {issue.message}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {viewing && <CustomSetCatalogue set={viewing} onClose={() => setViewing(null)} />}
+    </div>
+  );
+};
+
+/** Every card of a custom set, in the viewer's language or English. */
+export const CustomSetCatalogue = ({ set, onClose }: { set: LoadedCustomSet; onClose: () => void }) => {
+  const { ts } = useLanguageContext();
+  const cards = set.catalogue?.cards ?? [];
+  return (
+    <Popup onPressBackdrop={onClose} className="max-h-[85vh] w-[min(90vw,1100px)] overflow-auto p-6">
+      <div className="mb-4 flex items-center justify-between gap-4">
+        <h3 className="font-main text-2xl font-bold">{set.summary.name}</h3>
+        <Button label="Close" onClick={onClose} />
+      </div>
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-4">
+        {cards.map((card) => (
+          <figure key={card.slug} className="flex flex-col items-center gap-1">
+            <CardImage card={{ slug: card.slug }} sizes="180px" orientation={card.orientation} className="w-full rounded-md" />
+            <figcaption className="text-center text-sm">{ts({ key: `cardNames.${card.slug}` })}</figcaption>
+          </figure>
+        ))}
+      </div>
+    </Popup>
+  );
+};

@@ -22,6 +22,7 @@ import { Pile } from "../board/pile";
 import { useTooltip, type Tooltip } from "../board/use-tooltip";
 import { Button } from "../button";
 import { DeckConfigPopup, type DeckTypes } from "./deck-config-popup";
+import { CustomSetsPanel } from "./custom-sets-panel";
 import { useLanguageContext } from "../contexts/language-context";
 import { Lock } from "@/icons/lock";
 import React from "react";
@@ -578,6 +579,7 @@ export const StartStep = ({ room }: StartStepProps) => {
               }}
             />
           </div>
+          <CustomSetsPanel room={room} canEdit={isHost && !isSpectator} />
           <div className="grid grid-cols-[auto_auto] items-center gap-x-12 gap-y-6">
             {Object.keys(gameParameters)
               .filter(isParameterKey)

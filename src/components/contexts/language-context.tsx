@@ -8,7 +8,8 @@ import {
   LANGUAGE_CODE,
   translation_dics,
 } from "@/utils/translate";
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useMemo, useState } from "react";
+import { customBoxes, customCardName, useCustomCardsVersion } from "@/utils/customCards";
 import type { TranslationFunctionArgs, TranslationKeys } from "translations";
 
 const STORAGE_KEY = "language";
@@ -57,7 +58,23 @@ export const LanguageProvider = ({
     storage.setItem(STORAGE_KEY, language);
   }
 
+  const customVersion = useCustomCardsVersion();
+  // Official boxes, plus those of the room's custom cards (in the language their image is shown in).
+  const boxes = useMemo(
+    () => ({ ...boxes_dics[language], ...customBoxes(language, "boxes") }) as (typeof boxes_dics)["en"],
+    [language, customVersion],
+  );
+  const numberBoxes = useMemo(
+    () => ({ ...numberBoxes_dics[language], ...customBoxes(language, "numberBoxes") }) as (typeof numberBoxes_dics)["en"],
+    [language, customVersion],
+  );
+
   function ts(st: SerializedTranslation): string {
+    // Custom cards have no translation keys: their names come with their set.
+    if (st.key.startsWith("cardNames.custom-")) {
+      const name = customCardName(st.key.slice("cardNames.".length), language);
+      if (name !== undefined) return name;
+    }
     const currentDic = translation_dics[language];
     let txt = currentDic[st.key] ?? translation_dics[DEFAULT_LANGUAGE][st.key];
     if (txt === undefined) {
@@ -106,8 +123,8 @@ export const LanguageProvider = ({
         ts,
         t,
         translateError,
-        boxes: boxes_dics[language],
-        numberBoxes: numberBoxes_dics[language],
+        boxes,
+        numberBoxes,
       }}>
       {children}
     </LanguageContext.Provider>

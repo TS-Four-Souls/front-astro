@@ -9,6 +9,12 @@ import type {
 } from "@/shared/api";
 import { TemporaryEffectCard } from "./temporary-effect-card";
 import { SELF_BASE_URL } from "astro:env/client";
+import { customCardImageUrl } from "@/utils/customCards";
+
+/** Front image of a card: official images come with the site, custom ones from the game server. */
+function frontImageUrl(slug: string, width: number, language: string): string {
+  return customCardImageUrl(slug, width, language) ?? `${SELF_BASE_URL}/images/front/${slug}_${width}_${language}.webp`;
+}
 import { PileIndicator } from "@/icons/pile-indicator";
 import { SelectionIndexIndicator } from "./selection-index-indicator";
 import { useLanguageContext } from "../contexts/language-context";
@@ -199,7 +205,7 @@ export const Card = ({
       widths
         .map(
           (size) =>
-            `${SELF_BASE_URL}/images/front/${parentCardSlug}_${size}_en.webp ${size}w`,
+            `${frontImageUrl(parentCardSlug, size, "en")} ${size}w`,
         )
         .join(",\n")
     : undefined;
@@ -255,7 +261,7 @@ export const Card = ({
               srcSet={parentSrcSet}
               className="h-full w-full object-cover"
               sizes={sizes}
-              src={`${SELF_BASE_URL}/images/front/${parentCardSlug}_256_en.webp`}
+              src={frontImageUrl(parentCardSlug, 256, "en")}
               alt={parentCardSlug}
               draggable={false}
             />
@@ -574,7 +580,7 @@ export const CardImage = ({
   const src =
     typeof card === "string"
       ? `${SELF_BASE_URL}/images/back/${card}_256_${imageLanguage}.webp`
-      : `${SELF_BASE_URL}/images/front/${card.slug}_256_${imageLanguage}.webp`;
+      : frontImageUrl(card.slug, 256, imageLanguage);
 
   const alt = typeof card === "string" ? card : card.slug;
 
@@ -587,7 +593,7 @@ export const CardImage = ({
       .map((size) =>
         typeof card === "string"
           ? `${SELF_BASE_URL}/images/back/${card}_${size}_${imageLanguage}.webp ${size}w`
-          : `${SELF_BASE_URL}/images/front/${card.slug}_${size}_${imageLanguage}.webp ${size}w`,
+          : `${frontImageUrl(card.slug, size, imageLanguage)} ${size}w`,
       )
       .join(",\n");
 
