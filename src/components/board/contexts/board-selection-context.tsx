@@ -85,7 +85,10 @@ export const BoardSelectionProvider = ({
         ) ||
         state.me.hand.some((i) => i.globalId === id) ||
         state.monsters.inPlay.some((i) => i.top.globalId === id) ||
-        state.treasure.inPlay.some((i) => i.globalId === id)
+        state.treasure.inPlay.some((i) => i.globalId === id) ||
+        // The active room pile is board-selectable (pile.tsx): without this, any
+        // selection offering it (e.g. Marbles) fell back to menu selection.
+        (state.room?.inPlay.some((i) => i.globalId === id) ?? false)
       );
     },
     [state],
