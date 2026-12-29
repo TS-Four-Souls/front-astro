@@ -1,0 +1,1073 @@
+/**
+ * Effect catalogue (CUSTOM_CARDS_PLAN.md §4): the building blocks of a custom card's abilities and the rules that join
+ * them. The card maker builds abilities as trees of these blocks; `renderAbility` turns a tree into the canonical
+ * English text that goes into `effectOutcome`, `validateAbility` tells whether the engine runs it correctly, and
+ * `validateCard` what the abilities of a card need from each other (a level, being attacked).
+ *
+ * - Leaves (effectCatalogueLeaves.ts, generated): the texts the parser knows, with where each one works. Each was run
+ *   in a game from each kind of card, with its targets chosen on activation and on resolve (scripts/effectCatalogue.ts).
+ * - Triggers: "each time ...", "at the end of your turn, ..." in front of an effect, on a passive ability.
+ * - Logic: "you may", "choose one-", a roll's results, "then", ". ", "and", "if you do", "otherwise", and "choose a
+ *   player, then …", which says who "them" is; "[LVn Effect]" before a passive ability; "at the end of the turn, …" and
+ *   "till end of turn, each time …" inside an ability that resolves, "if a non-active player died, …".
+ * - Cards that become items: "this becomes an item with "…"" (a loot card, an event, a monster as it dies), and an event
+ *   that becomes an item as it enters play, with the item's abilities (abilityKind).
+ * - A soul's ability: "while you control this soul, …" before a lasting ability or a trigger, on a monster that gives a
+ *   soul.
+ * - Costs: before the effect of a $ ability, or of a ↷ ability with a cost.
+ *
+ * Besides what the engine runs, the rules keep the text realistic: "it", "them" and "that player" only once the text
+ * says who or what they are (REFERS_BACK, the "choose" node), "this" only on a card it fits (THIS_IS), no roll or choice
+ * made by a monster, no trigger inside a trigger.
+ *
+ * Tested by src/tests/effectCatalogue.test.ts: every block renders, parses and runs, every trigger fires, every "them"
+ * runs after each choice, and random abilities built by the rules parse and run. scripts/effectCatalogueCoverage.ts
+ * counts the official abilities the blocks rebuild. Shared with the client (copy to front-astro/src/shared/ with the
+ * card maker, M7).
+ */
+import { CUSTOM_CARD_LIMITS, type CustomCard } from "./customCards";
+import { LEAVES } from "./effectCatalogueLeaves";
+
+/* Contexts */
+
+/**
+ * Who "you" and "this" are as an ability runs:
+ * - "p": a card a player controls (treasure, eternal, character, trinket, a curse on them); for a room, the active player;
+ * - "l": a loot card being played;
+ * - "e": an event (a monster card that isn't attacked), for the active player;
+ * - "m": a monster in a slot: "this" is the monster, and it isn't a player.
+ * A room is "p", but where a leaf works on a room was run from a room in play: "o" in `works`. A trinket is "p" too: "t"
+ * in `works` where only a trinket was seen to run it ("return this to your hand").
+ */
+export type Family = "p" | "l" | "e" | "m";
+/**
+ * When targets are chosen: "s" as the ability is put on the stack (↷, $, loot), "r" as it resolves (triggers, events,
+ * "you may", rolls). "a": as the result of a roll the active player makes from a monster (a mode of its own, audited apart).
+ */
+export type Mode = "s" | "r" | "a";
+/**
+ * What a trigger gives its effect ("they", "them", "it", "that player"): a player, a monster, a dice roll, the ¢ being
+ * gained ("c": "gain double the number of ¢ you would've gained"), the damage being dealt ("i": "add 1 to that instance of
+ * damage").
+ */
+export type Referent = "p" | "m" | "d" | "c" | "i";
+
+/** [min, max, what it counts]. */
+export type Slot = readonly [number, number, string];
+
+export interface Leaf {
+    id: string;
+    /** Canonical English, lowercase. {0}, {1}…: numbers. "X" stays as written ("loot X, where X is …"). */
+    text: string;
+    slots?: readonly Slot[];
+    /** "static": lasts while its card is in play ("this can't be attacked"). Only a passive ability on its own. */
+    kind?: "static";
+    /** Family + mode where it works on its own, e.g. "ps pr ls lr er"; "o" for a room (run from a room in play), "t" a trinket. */
+    works: string;
+    /** Family + referent where it works with a trigger's referent only, e.g. "pp mp" ("steal 1¢ from them"). */
+    needs?: string;
+    /** Referents it would take as its target instead of letting its controller choose: not under such a trigger. */
+    presetBy?: string;
+    category: string;
+    /** Official abilities using it, and one of their cards. */
+    official: number;
+    seen?: string;
+}
+
+export interface Trigger {
+    id: string;
+    /** Canonical English up to its effect, lowercase, e.g. "each time a player rolls a {0}, ". */
+    text: string;
+    slots?: readonly Slot[];
+    /** The cards it can be on: "p" (a card a player controls, a room, a curse), "m" (a monster in a slot), or both. */
+    on: string;
+    /** Only on these kinds of card (see `cardKind`). */
+    cards?: readonly CardKind[];
+    /** Its effect runs for this family instead of the card's ("they": the player who did it). */
+    as?: Family;
+    /** "they …": its effect is written after "they", so it starts with a verb. */
+    they?: boolean;
+    /** With `they`: "they may …", "they must …" are read as "you may …", "you must …" for that player. */
+    theyMay?: boolean;
+    /** The parser reads it only when its effect doesn't say " or " (it would be "would roll a 1 or 2"). */
+    noOr?: boolean;
+    /** With `they`: the parser reads the effect with each "they" as "you" (parseTheyEffect), so it can't say "they" itself. */
+    theyAsYou?: boolean;
+    /** What it gives its effect ("them", "it"). */
+    gives?: Referent;
+    /** With `as`: an effect that starts with "this" stays the card's ("…, this heals 2 [hp]"). */
+    thisStays?: boolean;
+    official: number;
+}
+
+export interface Cost {
+    id: string;
+    /** "{0} counters": "counter" when the number is 1. */
+    text: string;
+    slots?: readonly Slot[];
+    /** The only effects it can pay for: they read what it did ("if 3+ counters were removed"). */
+    only?: readonly string[];
+    official: number;
+}
+
+/* Triggers. `gives` and that each one fires are checked by the catalogue test. */
+
+const D6: Slot = [1, 6, "dice"];
+
+export const TRIGGERS: readonly Trigger[] = [
+    // Turns
+    { id: "start-of-your-turn", text: "at the start of your turn, ", on: "p", official: 25 },
+    { id: "as-your-turn-starts", text: "as your turn starts, ", on: "p", official: 2 },
+    { id: "end-of-your-turn", text: "at the end of your turn, ", on: "p", official: 36 },
+    { id: "as-your-turn-ends", text: "as your turn ends, ", on: "p", official: 1 },
+    // "You" is then the player whose turn it is: only on cards where "you" already is (a room), or a monster.
+    { id: "start-of-each-turn", text: "at the start of each turn, ", on: "pm", cards: ["room", "monster"], as: "p", official: 6 },
+    { id: "end-of-each-turn", text: "at the end of each turn, ", on: "pm", cards: ["room", "monster"], as: "p", official: 6 },
+    // "You" stays the card's: the active player for a room, the monster for a monster ("put this into discard").
+    { id: "end-of-the-turn", text: "at the end of the turn, ", on: "pm", cards: ["room", "monster"], official: 11 },
+    // Damage
+    { id: "you-take-damage", text: "each time you take damage, ", on: "p", official: 12 },
+    { id: "you-deal-damage", text: "each time you deal damage, ", on: "p", official: 1 },
+    { id: "you-deal-combat-damage", text: "each time you deal combat damage, ", on: "p", official: 2 },
+    { id: "you-deal-combat-damage-to-monster", text: "each time you deal combat damage to a monster, ", on: "p", official: 3 },
+    { id: "you-deal-combat-damage-on-roll", text: "each time you deal combat damage to a monster on an attack roll of {0}, ", slots: [D6], on: "p", official: 1 },
+    { id: "you-take-combat-damage-on-roll", text: "each time you take combat damage from a monster or player on an attack roll of {0}, ", slots: [D6], on: "p", gives: "m", official: 1 },
+    // Its effect is given the damage ("add 1 to that instance of damage", "prevent that damage").
+    { id: "you-would-deal-damage", text: "each time you would deal damage to a monster or player, ", on: "p", gives: "i", official: 1 },
+    // "You" is then the monster that took damage.
+    { id: "a-monster-takes-damage", text: "each time a monster takes damage, ", on: "m", official: 1 },
+    { id: "this-takes-damage", text: "each time this takes damage, ", on: "m", official: 14 },
+    { id: "this-takes-combat-damage", text: "each time this takes combat damage, ", on: "m", official: 2 },
+    { id: "this-takes-combat-damage-on-roll", text: "each time this takes combat damage on an attack roll of {0}, ", slots: [D6], on: "m", official: 1 },
+    { id: "this-deals-damage", text: "each time this deals damage, ", on: "m", official: 1 },
+    { id: "this-deals-combat-damage", text: "each time this deals combat damage, ", on: "m", official: 6 },
+    { id: "this-deals-combat-damage-to-a-player", text: "each time this deals combat damage to a player, they ", on: "m", as: "p", they: true, official: 3 },
+    { id: "this-deals-damage-to-a-player", text: "each time this deals damage to a player, they ", on: "m", as: "p", they: true, theyAsYou: true, official: 1 },
+    // "You" is the player who deals it: "each time this would take damage, prevent it then roll-" (they roll).
+    { id: "this-would-take-damage", text: "each time this would take damage, prevent it then ", on: "m", as: "p", official: 1 },
+    // Deaths and kills
+    { id: "you-die", text: "each time you die, ", on: "p", official: 12 },
+    { id: "you-die-after-penalties", text: "each time you die, after paying penalties, ", on: "p", official: 0 },
+    { id: "you-die-before-penalties", text: "each time you die, before paying penalties, ", on: "p", official: 3 },
+    { id: "when-you-die-before-penalties", text: "when you die, before paying penalties, ", on: "p", official: 5 },
+    { id: "when-you-die", text: "when you die, ", on: "p", official: 1 },
+    // Before the death: its effect may prevent it ("prevent death").
+    { id: "when-you-would-die", text: "when you would die, ", on: "p", official: 1 },
+    { id: "each-time-you-would-die", text: "each time you would die, ", on: "p", official: 1 },
+    { id: "you-would-die-on-your-turn", text: "when you would die on your turn, ", on: "p", official: 1 },
+    { id: "you-kill-a-monster", text: "each time you kill a monster, ", on: "p", official: 5 },
+    { id: "you-kill-a-player", text: "each time you kill a player, ", on: "p", official: 1 },
+    { id: "you-kill-a-monster-or-player", text: "each time you kill a monster or player, ", on: "p", official: 1 },
+    { id: "first-kill-on-your-turn", text: "the first time you kill a monster on your turn, ", on: "p", official: 1 },
+    { id: "a-monster-dies", text: "each time a monster dies, ", on: "pm", official: 11 },
+    { id: "another-player-dies", text: "each time another player dies, ", on: "p", official: 3 },
+    { id: "a-player-is-killed-by-another", text: "each time a player is killed by another player, ", on: "p", official: 1 },
+    { id: "this-dies", text: "when this dies, ", on: "m", official: 58 },
+    { id: "this-dies-after-rewards", text: "when this dies, after gaining rewards, ", on: "m", official: 0 },
+    { id: "this-dies-on-roll", text: "when this dies on an attack roll of {0}, ", slots: [D6], on: "m", official: 2 },
+    { id: "this-kills-a-player", text: "each time this kills a player, ", on: "m", official: 1 },
+    { id: "a-monster-or-player-dies", text: "each time a monster or player dies, ", on: "pm", official: 3 },
+    // Attacks
+    { id: "you-declare-an-attack", text: "each time you declare an attack, ", on: "p", official: 3 },
+    { id: "you-declare-an-attack-before-choosing", text: "each time you declare an attack, before choosing what to attack, ", on: "p", official: 1 },
+    { id: "you-miss-an-attack-roll", text: "each time you miss an attack roll, ", on: "p", official: 2 },
+    { id: "you-roll-an-attack-roll-of", text: "each time you roll an attack roll of {0}, ", slots: [D6], on: "p", official: 2 },
+    // On a room that can be attacked too (Gus): see validateCard.
+    { id: "attack-declared-on-this", text: "when an attack is declared on this, ", on: "pm", cards: ["monster", "room"], official: 6 },
+    { id: "attacking-player-misses", text: "each time the attacking player misses an attack roll, ", on: "m", official: 2 },
+    // "When …": "you" is the attacking player.
+    { id: "when-attacking-player-misses", text: "when the attacking player misses an attack roll, ", on: "m", as: "p", official: 1 },
+    { id: "when-attacking-player-rolls", text: "when the attacking player rolls an attack roll of {0}, ", slots: [D6], on: "m", as: "p", official: 2 },
+    { id: "attacking-player-activates-an-item", text: "each time the attacking player activates an item, they ", on: "m", as: "p", they: true, official: 1 },
+    { id: "attacking-player-rolls", text: "each time the attacking player rolls an attack roll of {0}, they ", slots: [D6], on: "m", as: "p", they: true, theyMay: true, official: 13 },
+    // "You" is the attacking player, unless the effect is the monster's ("this heals 2 [hp]").
+    { id: "attacking-player-rolls-of", text: "each time the attacking player rolls an attack roll of {0}, ", slots: [D6], on: "m", as: "p", thisStays: true, official: 7 },
+    // Rolls
+    { id: "a-player-rolls", text: "each time a player rolls a {0}, ", slots: [D6], on: "pm", gives: "d", official: 28 },
+    { id: "a-player-rolls-they", text: "each time a player rolls a {0}, they ", slots: [D6], on: "pm", as: "p", they: true, theyMay: true, official: 0 },
+    { id: "the-active-player-rolls", text: "when the active player rolls a {0}, ", slots: [D6], on: "pm", official: 0 },
+    { id: "you-roll-the-same-twice", text: "each time you roll the same result twice in a row on each of your turns, ", on: "p", official: 1 },
+    { id: "a-player-rolls-the-same-twice", text: "each time a player rolls the same result twice in a row on the same turn, ", on: "pm", official: 1 },
+    // Before the roll: its effect is given the dice ("you may force that player to reroll it").
+    { id: "a-player-would-roll", text: "each time a player would roll a {0}, ", slots: [D6], on: "pm", gives: "d", noOr: true, official: 2 },
+    // Items, shop, souls
+    { id: "you-activate-an-item", text: "each time you activate an item, ", on: "p", official: 2 },
+    { id: "a-player-activates-an-item", text: "each time a player activates an item, they ", on: "pm", as: "p", they: true, official: 1 },
+    { id: "you-purchase", text: "each time you purchase a shop item, ", on: "p", official: 1 },
+    { id: "you-declare-a-purchase-before-choosing", text: "each time you declare a purchase, before choosing what to purchase , ", on: "p", official: 1 },
+    // Its effect is given the ¢ (as [n]): "gain double the number of ¢ you would've gained" replaces the gain.
+    { id: "first-coin-gain-on-your-turn", text: "the first time you would gain ¢ on each of your turns, ", on: "p", gives: "c", official: 1 },
+    { id: "you-gain-a-soul", text: "each time you gain or are given a soul, ", on: "p", official: 1 },
+    { id: "you-gain-or-purchase-this", text: "when you gain or purchase this, ", on: "p", cards: ["item"], official: 5 },
+    // This card
+    { id: "enters-play", text: "when this enters play, ", on: "pm", cards: ["item", "room", "trinket", "monster"], official: 12 },
+    { id: "this-reaches-hp", text: "when this reaches {0} [hp] , ", slots: [[1, 9, "hp"]], on: "m", official: 1 },
+    { id: "nth-counter", text: "when the {0} counter is put on this, ", slots: [[2, 12, "counters"]], on: "pm", official: 4 },
+];
+
+/* Costs, before ":" in a $ ability or a ↷ ability with a cost. */
+
+export const COSTS: readonly Cost[] = [
+    { id: "pay-coins", text: "pay {0}¢", slots: [[1, 20, "coins"]], official: 17 },
+    { id: "remove-counters", text: "remove {0} counters from this", slots: [[1, 10, "counters"]], official: 12 },
+    { id: "remove-counters-or-more", text: "remove {0} or more counters from this", slots: [[1, 10, "counters"]], only: ["loot-x-if-x-counters-were-removed-deal-x-damage-to-a-monster-ins"], official: 1 },
+    { id: "discard-a-loot-card", text: "discard a loot card", official: 10 },
+    { id: "destroy-this", text: "destroy this", official: 4 },
+    { id: "remove-a-counter", text: "remove a counter from this", official: 3 },
+    { id: "pay-hp", text: "pay {0} [hp]", slots: [[1, 3, "hp"]], official: 3 },
+    { id: "discard-loot-cards", text: "discard {0} loot cards", slots: [[2, 4, "loot"]], official: 1 },
+    { id: "discard-your-hand", text: "discard your hand", official: 1 },
+    { id: "destroy-an-item", text: "destroy an item you control", official: 1 },
+    { id: "destroy-items", text: "destroy {0} items you control", slots: [[2, 3, "items"]], official: 1 },
+    { id: "give-an-item", text: "give another non-eternal item you control to another player", official: 1 },
+];
+
+/* Cards */
+
+/**
+ * What abilities a card can have, from its type:
+ * - item: treasure, eternal, character: ↷, $, static, trigger;
+ * - trinket: a loot card that stays in play: static, trigger;
+ * - loot: a loot card that is played: its effect, or a $ ability;
+ * - room: $, static, trigger ("you" is the active player);
+ * - monster: static, trigger ("this" is the monster);
+ * - event: its effect, for the active player; or, when it becomes an item as it enters play (Golden Idol), the item's
+ *   abilities (abilityKind);
+ * - curse: static, trigger, for the player it curses.
+ */
+export type CardKind = "item" | "trinket" | "loot" | "room" | "monster" | "event" | "curse";
+
+export function cardKind(card: Pick<CustomCard, "type"> & { subtype?: string; trinket?: boolean }): CardKind {
+    switch (card.type) {
+        case "loot": return card.trinket ? "trinket" : "loot";
+        case "room": return "room";
+        case "monster": return card.subtype === "curse" ? "curse" : card.subtype === "gevent" || card.subtype === "bevent" ? "event" : "monster";
+        default: return "item";
+    }
+}
+
+export const CARD_FAMILY: Record<CardKind, Family> = { item: "p", trinket: "p", loot: "l", room: "p", monster: "m", event: "e", curse: "p" };
+export const CARD_ABILITIES: Record<CardKind, readonly AbilityNode["kind"][]> = {
+    item: ["tap", "paid", "static", "trigger", "level"],
+    trinket: ["static", "trigger"],
+    loot: ["play", "paid"],
+    room: ["paid", "static", "trigger"],
+    monster: ["static", "trigger", "soul"],
+    event: ["event", "entersAsItem"],
+    curse: ["static", "trigger"],
+};
+
+/* Trees */
+
+export interface Numbers { n?: number[] }
+export type EffectNode =
+    | { kind: "leaf"; id: string } & Numbers
+    | { kind: "youMay"; effect: EffectNode }
+    /** 2 to 4 options, each a leaf on one line. */
+    | { kind: "chooseOne"; options: EffectNode[] }
+    /**
+     * Faces 1 to 6, in order, each at most once. "activePlayer": "the active player rolls-", how a monster has a roll made.
+     * `times`: "roll 3 times-", each roll's result happens.
+     */
+    | { kind: "roll"; by?: "activePlayer"; times?: number; results: { from: number; to: number; effect: EffectNode }[] }
+    /**
+     * "A, then B" (B's targets are chosen with A's), "A. B" (B's as it happens), or "A and B" (B when A happened, its
+     * targets chosen with A's: "loot 1 and discard a loot card").
+     */
+    | { kind: "sequence"; link: "then" | "period" | "and"; parts: EffectNode[] }
+    /** "A. If you do, B." / "A. Otherwise, B.": B when A happened, or didn't. */
+    | { kind: "conditional"; link: "ifYouDo" | "otherwise"; first: EffectNode; second: EffectNode }
+    /**
+     * "Choose a player, then A" / "Choose a player. A" / "Choose another player. A" / "Choose a player or monster, then A":
+     * A is about the chosen one ("steal 1¢ from them", "that player dies"). "Another player" takes a new sentence.
+     * `they`: "Choose another player. They gain 5¢.": A is done by the chosen player, as "you".
+     */
+    | { kind: "choose"; who: Chosen; link: "then" | "period"; effect: EffectNode; they?: boolean }
+    /**
+     * "At the end of the turn, A": A happens once, at the end of this turn (Plan C: "Destroy this. If you do, kill a
+     * monster. At the end of the turn, kill all players."). `played`: "at the end of the turn this was played, A", on a
+     * loot card (Murder). Everything after it in the text is A.
+     */
+    | { kind: "atEndOfTurn"; played?: boolean; effect: EffectNode }
+    /** "Till end of turn, each time a player rolls an attack roll of 1 or 2, A" (Lemon Mishap): A each time, this turn. */
+    | { kind: "tillEndOfTurn"; n?: number[]; effect: EffectNode }
+    /** "If a non-active player died, A" (Murder): A only if one is dead, which a player is till the end of the turn. */
+    | { kind: "condition"; id: string; effect: EffectNode }
+    /**
+     * "This becomes an item with "+1 [ATK]."": the card becomes an item with that ability alone, in play for the player
+     * who played it (a loot card: Pills!) or the active player (an event: Brea in Distress; a monster as it dies: Balrog).
+     * `card`: the wording for that kind of card. `it`: "it becomes an item with … The active player gains this." (Peeper).
+     */
+    | { kind: "becomesItem"; card: "loot" | "event" | "monster"; ability: AbilityNode; it?: boolean };
+
+/** What "if …, " can say (the parser reads each as the start of a text). */
+export const CONDITIONS: readonly { id: string; text: string; official: number }[] = [
+    { id: "a-non-active-player-died", text: "if a non-active player died, ", official: 1 },
+];
+export const TILL_END_OF_TURN = "till end of turn, each time a player rolls an attack roll of {0} or {1}, ";
+export const TILL_END_OF_TURN_SLOTS: readonly Slot[] = [D6, D6];
+/** After "this becomes an item with "…"", for each kind of card, as official cards have it. */
+export const BECOMES_ITEM_TAIL = {
+    loot: "\ngain it",
+    event: " and loses all other abilities. gain it",
+    monster: " and loses all other abilities. the active player gains it",
+} as const;
+/** The triggers of a monster that can make it an item: as it dies, it leaves its slot (turnMonsterIntoItem). */
+const DIES: ReadonlySet<string> = new Set(["this-dies", "this-dies-on-roll"]);
+
+export type Chosen = "player" | "anotherPlayer" | "playerOrMonster";
+export const CHOSEN_TEXT: Record<Chosen, string> = { player: "choose a player", anotherPlayer: "choose another player", playerOrMonster: "choose a player or monster" };
+/** What "them" is after it: a player, or a player or a monster. */
+const CHOSEN_GIVES: Record<Chosen, string> = { player: "p", anotherPlayer: "p", playerOrMonster: "pm" };
+/** The leaves that are the choice itself: the card maker offers them as the "choose" node, with what happens after. */
+export const CHOICE_LEAVES: ReadonlySet<string> = new Set(["choose-a-player", "choose-a-player-or-monster"]);
+/**
+ * Leaves about "them" that the engine runs after "choose a player, then" but not after "choose a player." nor as an
+ * option of "choose one" (parsed with their targets chosen on activation, they ask for an item of the wrong player).
+ * Found by the catalogue test.
+ */
+const CHOSEN_ONLY_AFTER_THEN = new Set(["swap-a-non-eternal-item-you-control-with-a-non-eternal-item-they"]);
+/**
+ * Leaves that name something said before them, which the engine finds without it (the card, the issuer): only where the
+ * text says what it is, as on official cards.
+ * - "this": "it" is this monster, after a trigger about "this" ("Each time this takes damage, it gains +1 [ATK].");
+ * - "thisCard": the same on any card ("When this enters play, put a counter on it.");
+ * - "them": a player (or monster) a choice or a trigger gives ("Choose another player. You and that player each …").
+ */
+export const REFERS_BACK: Readonly<Record<string, "this" | "thisCard" | "them">> = {
+    "double-its-rewards": "this",
+    "if-it-had-no-counters-on-it-put-a-counter-on-it-and-put-it-in-a": "this",
+    "it-gains-x-dc-till-end-of-turn": "this",
+    "it-gains-x-dc-till-end-of-turn-2": "this",
+    "it-becomes-an-item-the-active-player-gains-it": "this",
+    "put-it-in-the-monster-deck-x-cards-from-the-top": "this",
+    "it-deals-x-damage-to-each-player": "this",
+    "it-deals-x-damage-to-each-non-active-player": "this",
+    "it-gains-x-atk-till-end-of-turn": "this",
+    "it-heals-x-hp": "this",
+    "it-deals-x-damage-to-each-other-monster": "this",
+    "it-deals-x-damage-to-the-attacking-player": "this",
+    "put-a-counter-on-it": "thisCard",
+    "put-a-spider-counter-on-it": "thisCard",
+    "put-counters-on-it-equal-to-the-number-of-loot-cards-in-your-han": "thisCard",
+    "it-becomes-a-soul-it-s-no-longer-an-item": "thisCard",
+    "deal-x-damage-to-them": "them",
+    "you-and-that-player-each-gain-x-treasure": "them",
+    "you-and-that-player-or-monster-each-takes-x-damage": "them",
+    "roll-deal-damage-to-them-equal-to-the-result": "them",
+    "roll-they-take-damage-equal-to-the-result": "them",
+};
+/**
+ * "This" is the card: what a text says it does fits some kinds of card only. The engine runs these texts from any card
+ * (the audit saw a change), but "recharge this" on an event or "this dies" on an item isn't a card anyone would write.
+ */
+const THIS_IS: readonly [RegExp, readonly CardKind[]][] = [
+    [/\bthis item\b|\brecharge this\b|\bswap this with\b|\bthis becomes a copy\b|\bthis copies a ↷|\bthis levels\b|\bthis starts at level\b|\bthis is higher than level\b|\bthis gains (all of )?(the abilities|that item's abilities)\b|\bthis loses eternal\b|\bgive this (card )?to another player\b/, ["item"]],
+    [/^this (dies|heals|takes|gains \{0\} \[)|\bthis has -?\{0\} \[|\bif this would die\b|\bthis would (take|die)\b|^while this is at\b|^combat damage this deals\b|\bcounters on it, it dies\b/, ["monster"]],
+    // Attacked: a monster, or a room or item that can be attacked (validateCard).
+    [/\bagainst this\b/, ["monster", "room", "item"]],
+    [/\bthis room\b/, ["room"]],
+    [/\bthis (deals|kills)\b/, ["monster", "event"]],
+    [/\bput this into discard\b/, ["monster", "event", "curse", "room"]],
+    [/\bput this (on top of the monster deck|in the monster deck)\b/, ["monster", "event", "curse"]],
+    [/\bput this on the bottom of the loot deck\b|\bgive this to the player to your left\b/, ["loot", "trinket"]],
+    [/\bas you play this\b|\bto play this\b/, ["loot"]],
+    [/\bcounters? (on|from) this\b|\b(on|under) this\b|\bthis (has|starts with) \{0\}\+? counters\b|\bcounters on it\b/, ["item", "trinket", "room", "monster", "curse"]],
+];
+
+/** Leaves the card maker doesn't offer, with why. */
+export const NOT_OFFERED: Readonly<Record<string, string>> = {
+    // An event's ability of its own (entersAsItem): a monster would stay in its slot as its copy becomes an item.
+    "it-becomes-an-item-the-active-player-gains-it": "an event becomes an item with \"When this enters play, it becomes an item. The active player gains it.\"",
+};
+
+/**
+ * Lasting abilities and triggers that a soul doesn't give its controller as a card they control would, with why. Found by
+ * the catalogue test ("Souls"), which gains and loses a soul with each one.
+ */
+export const SOUL_UNSUPPORTED: Readonly<Record<string, string>> = {
+    "when-you-start-the-game-look-at-the-top-x-cards-of-the-treasure": "it happens as the game starts, before anyone has a soul",
+};
+
+/** Leaves that can be a card's ability only if it can be attacked: they need its stats (validateCard, customCards.ts). */
+export const CAN_BE_ATTACKED: ReadonlySet<string> = new Set(["this-item-can-be-attacked", "this-room-can-be-attacked"]);
+
+/**
+ * Leaves about what the effect just before them gave, as official cards have them: only right after one of these, joined
+ * by ", then" ("Flip an eternal item you control if able, then recharge it."). Where they do nothing alone, audited that
+ * way (AUDITED_IN). Where they work is where the effect before them does.
+ */
+export const ONLY_AFTER: Readonly<Record<string, readonly string[]>> = {
+    "recharge-it": ["flip-an-eternal-item-you-control-if-able"],
+    "you-must-play-that-loot-card-if-able-this-doesn-t-use-a-loot-pla": ["they-give-you-a-loot-card-reveal-it"],
+    // The number of cards the discard left (Goat Head, Void).
+    "loot-equal-to-the-number-of-cards-discarded-in-this-way": ["discard-any-number-of-loot-cards", "discard-your-hand"],
+    "loot-equal-to-the-number-of-cards-discarded": ["discard-your-hand", "discard-any-number-of-loot-cards"],
+};
+/**
+ * Leaves about this card once it left play: "this becomes a soul" on an item or trinket still in play does nothing
+ * (thisBecomeSoulGainItEffect); once it is destroyed, it becomes a soul (Pandora's Box, Experimental Treatment).
+ */
+export const AFTER_DESTROY_THIS: ReadonlySet<string> = new Set(["this-becomes-a-soul-gain-it"]);
+/**
+ * Leaves that act on this monster card whatever "you" is (cancelAttackAgainstThis reads only the card): they work as the
+ * monster's under a trigger whose "you" is the attacking player ("When the attacking player misses an attack roll, cancel
+ * the attack.").
+ */
+const ABOUT_THIS_MONSTER: ReadonlySet<string> = new Set(["cancel-the-attack", "cancel-an-attack-against-this"]);
+/** Leaves that clear the targets of what follows them (lootEqualToCardsDiscardedEffect): only last. */
+const CLEARS_TARGETS: ReadonlySet<string> = new Set(["loot-equal-to-the-number-of-cards-discarded-in-this-way", "loot-equal-to-the-number-of-cards-discarded"]);
+/** Leaves whose targets chosen on activation are any number up to a limit: the targets are one list, and they would take
+ *  those chosen for what follows them in the same sentence. */
+const TAKES_TARGETS_LEFT: ReadonlySet<string> = new Set(["deal-x-damage-to-up-to-x-monsters-or-players", "recharge-up-to-x-other-items-in-play", "choose-any-number-of-players-those-players-loot-x"]);
+/** Leaves that are a roll's result, never all of them: "roll again" rolls the same dice again (Water Bottle). */
+export const ONLY_RESULT: ReadonlySet<string> = new Set(["roll-again"]);
+
+function thisFits(text: string, kind: CardKind): boolean {
+    return THIS_IS.every(([pattern, kinds]) => !pattern.test(text) || kinds.includes(kind));
+}
+
+/** A monster's own ability: "you" is the monster, which doesn't roll, answer "you may" or pick an option. */
+const MONSTER_DOESNT_DECIDE = "A monster doesn't roll, decide or pick an option: have the active player roll (\"the active player rolls-\"), or use a trigger that is about a player.";
+
+export type AbilityNode =
+    | { kind: "tap"; cost?: { id: string } & Numbers; effect: EffectNode }
+    | { kind: "paid"; cost: { id: string } & Numbers; effect: EffectNode }
+    | { kind: "play"; effect: EffectNode }
+    | { kind: "event"; effect: EffectNode }
+    | { kind: "static"; id: string } & Numbers
+    | { kind: "trigger"; id: string; effect: EffectNode } & Numbers
+    /** "[LV4 Effect] You have +1 [ATK].": a passive ability the card has from that level on (its counters, see validateCard). */
+    | { kind: "level"; level: number; ability: Extract<AbilityNode, { kind: "static" | "trigger" }> }
+    /**
+     * "When this enters play, it becomes an item. The active player gains it." (Golden Idol): an event that is an item;
+     * its other abilities are the item's (abilityKind).
+     */
+    | { kind: "entersAsItem" }
+    /**
+     * "While you control this soul, …" (Delirium): the monster's soul gives the player who controls it that lasting
+     * ability or trigger, as a card they control would (whileYouControlThisSoulEffect: it starts as the soul is gained and
+     * is undone as it is lost). The monster gives a soul (customCards.ts).
+     */
+    | { kind: "soul"; ability: Extract<AbilityNode, { kind: "static" | "trigger" }> };
+
+/* Lookup */
+
+/**
+ * Every leaf the card maker offers blocks from: the parser's `case` labels and the texts it reads by a pattern
+ * ("expand monster slots by {0}", "shuffle the loot deck"), see `catalogueLabels` in scripts/effectAudit.ts.
+ */
+export const ALL_LEAVES: readonly Leaf[] = LEAVES;
+/** Leaves an effect of a cost reads ("if 3+ counters were removed"): only as the whole effect of an ability with that cost. */
+const COST_OF_LEAF = new Map(COSTS.flatMap(c => (c.only ?? []).map(id => [id, c.id] as const)));
+const leafById = new Map(ALL_LEAVES.map(l => [l.id, l]));
+const triggerById = new Map(TRIGGERS.map(t => [t.id, t]));
+const costById = new Map(COSTS.map(c => [c.id, c]));
+export const getLeaf = (id: string): Leaf | undefined => leafById.get(id);
+export const getTrigger = (id: string): Trigger | undefined => triggerById.get(id);
+export const getCost = (id: string): Cost | undefined => costById.get(id);
+export { LEAVES };
+
+/* Rendering */
+
+/** A catalogue text with its numbers, as written on cards ("+1 [atk]", "the 3rd counter"). */
+export function fill(text: string, n: readonly number[] = []): string {
+    // A stat bonus is written as on cards, "+1 [atk]" (the parser ignores the "+").
+    return text.replace(/^(?=\{0\} \[)/, "+").replace(/\{(\d+)\}/g, (_, i: string) => {
+        const value = n[Number(i)] ?? 1;
+        return /\{\d+\} counter is put/.test(text) ? ordinal(value) : String(value);
+    });
+}
+
+function ordinal(n: number): string {
+    const s = n % 100 >= 11 && n % 100 <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[n % 10] ?? "th";
+    return `${n}${s}`;
+}
+
+/** The effect's text, lowercase, without its final period. */
+export function renderEffect(node: EffectNode): string {
+    switch (node.kind) {
+        case "leaf": return fill(leafById.get(node.id)?.text ?? `<${node.id}>`, node.n);
+        case "youMay": return `you may ${renderEffect(node.effect)}`;
+        case "chooseOne": return `choose one-\n${node.options.map(o => endSentence(renderEffect(o))).join("\n")}`;
+        case "roll": {
+            const who = node.by === "activePlayer" ? "the active player rolls" : node.times ? `roll ${node.times} times` : "roll";
+            return `${who}-\n${node.results.map(r => `${r.from === r.to ? r.from : `${r.from}-${r.to}`}: ${endSentence(renderEffect(r.effect))}`).join("\n")}`;
+        }
+        case "sequence": return node.parts.map(renderEffect).map((t, i, all) => node.link === "period" && i < all.length - 1 ? endSentence(t) : t).join(SEQUENCE_LINK[node.link]);
+        case "conditional": return `${endSentence(renderEffect(node.first))} ${node.link === "ifYouDo" ? "if you do" : "otherwise"}, ${renderEffect(node.second)}`;
+        case "choose": return `${CHOSEN_TEXT[node.who]}${node.link === "then" ? ", then " : ". "}${node.they ? `they ${asThey(renderEffect(node.effect))}` : renderEffect(node.effect)}`;
+        case "atEndOfTurn": return `at the end of the turn${node.played ? " this was played" : ""}, ${renderEffect(node.effect)}`;
+        case "tillEndOfTurn": return fill(TILL_END_OF_TURN, node.n) + renderEffect(node.effect);
+        case "condition": return (CONDITIONS.find(c => c.id === node.id)?.text ?? `<${node.id}> `) + renderEffect(node.effect);
+        case "becomesItem": {
+            const tail = node.it ? BECOMES_ITEM_TAIL.monster.replace(/gains it$/, "gains this") : BECOMES_ITEM_TAIL[node.card];
+            return `${node.it ? "it" : "this"} becomes an item with "${itemAbilityText(node.ability)}"${tail}`;
+        }
+    }
+}
+
+/** The ability an item is made with, inside quotes: on one line ("[Paid Effect] Pay 1¢: Loot 1."). */
+function itemAbilityText(ability: AbilityNode): string {
+    return renderAbility(ability).replace(":\n", ": ");
+}
+
+const SEQUENCE_LINK = { then: ", then ", period: " ", and: " and " } as const;
+
+/**
+ * After "choose another player. They ": the parser reads the rest with each "they" as "you" (parseTheyEffect), so "you"
+ * is written "they" ("They recharge an item they control.").
+ */
+export function asThey(text: string): string {
+    return text.replace(/\byou\b/g, "they");
+}
+
+/** A cost's text: "remove 1 counter from this". */
+function renderCost(cost: { id: string } & Numbers): string {
+    return fill(costById.get(cost.id)?.text ?? `<${cost.id}>`, cost.n).replace(/\b1 counters\b/, "1 counter");
+}
+
+function endSentence(text: string): string {
+    return /[.)\-:]$/.test(text) ? text : `${text}.`;
+}
+
+/** Capital letters where a sentence or a line starts: the parser ignores case, players read it. */
+function sentenceCase(text: string): string {
+    return text.replace(/(^|\. |\n|: |-\n)([a-z])/g, (_, before: string, letter: string) => before + letter.toUpperCase());
+}
+
+/** The text of an ability, as written in `effectOutcome`. */
+export function renderAbility(node: AbilityNode): string {
+    switch (node.kind) {
+        case "tap":
+            return node.cost
+                ? `[Tap Effect] ${sentenceCase(`${renderCost(node.cost)}:\n${endSentence(renderEffect(node.effect))}`)}`
+                : `[Tap Effect] ${sentenceCase(endSentence(renderEffect(node.effect)))}`;
+        case "paid":
+            return `[Paid Effect] ${sentenceCase(`${renderCost(node.cost)}:\n${endSentence(renderEffect(node.effect))}`)}`;
+        case "play":
+        case "event":
+            return sentenceCase(endSentence(renderEffect(node.effect)));
+        case "static":
+            return sentenceCase(endSentence(fill(leafById.get(node.id)?.text ?? `<${node.id}>`, node.n)));
+        case "trigger": {
+            const trigger = triggerById.get(node.id);
+            // "They may …": a "you may" (or a "you must" text) after "they".
+            const effect = trigger?.theyMay ? renderEffect(node.effect).replace(/^you (may|must) /, "$1 ") : renderEffect(node.effect);
+            return sentenceCase(endSentence(fill(trigger?.text ?? `<${node.id}>`, node.n) + effect));
+        }
+        case "level":
+            return `[LV${node.level} Effect] ${renderAbility(node.ability)}`;
+        case "entersAsItem":
+            return ENTERS_AS_ITEM;
+        case "soul": {
+            const inner = renderAbility(node.ability);
+            return `${SOUL_TEXT[0]!.toUpperCase()}${SOUL_TEXT.slice(1)}${inner.charAt(0).toLowerCase()}${inner.slice(1)}`;
+        }
+    }
+}
+
+export const ENTERS_AS_ITEM = "When this enters play, it becomes an item. The active player gains it.";
+/** In front of a soul's ability (the parser reads it anywhere in the text: parseWhileYouControlThisSoulEffect). */
+export const SOUL_TEXT = "while you control this soul, ";
+
+/* Validation */
+
+export interface CatalogueIssue {
+    /** Where in the tree, e.g. ["effect", "parts", 1]. */
+    path: (string | number)[];
+    message: string;
+}
+
+/** Texts the parser reads as the start of a longer effect: such a leaf can't come first in "A, then B" or "A. B". */
+const LEADS_THE_TEXT = /^(the active player |the first time |they\b|destroy \{0\} items you control|roll[-.]|roll \{0\} times|choose one-|choose another player\.|give this to another player and roll-|this becomes an item|it becomes an item|when |each time |at the |as your turn |while |if |you may |till |before |after |\[curse\])/;
+/** An effect after "you may" or "they" reads as a verb. "You may put/play/purchase/attack" is an extra action, not a choice. */
+const VERB = /^(add|cancel|change|choose|copy|deal|deactivate|destroy|discard|double|flip|force|gain|give|heal|kill|look|loot|lose|pay|prevent|recharge|remove|reroll|return|reveal|roll|search|skip|steal|subtract|swap|take)\b/;
+
+interface Context {
+    family: Family;
+    /** The modes the effect must work in: an effect parsed as chosen on activation but run on resolve needs both. */
+    modes: Mode[];
+    /** What "them" / "it" is: referents, each one possible ("pm": a player or a monster). */
+    gives?: string;
+    /** `gives` is a player or monster chosen by the effect ("choose a player, then"), not by the trigger. */
+    chosen: boolean;
+    /**
+     * A ". " comes before it in the text the parser splits: that split comes after the one at the first ", then", so a
+     * ", then" of its own would be split first.
+     */
+    periodBefore: boolean;
+    /** It comes after another effect and a period, in the same sequence ("Then, if this has 6+ counters, …"). */
+    continues: boolean;
+    /** The trigger is about this card ("each time this takes damage, "): "it" is the card. */
+    aboutThis: boolean;
+    /** The card it is on ("this"). */
+    kind: CardKind;
+    /** It is the effect of a triggered ability. */
+    inTrigger: boolean;
+    /** It is the start of a text the parser reads at once (see LEADS_THE_TEXT). */
+    leads: boolean;
+    /** Something follows it in the same text, in a sequence or a conditional. */
+    followed: "then" | "period" | "and" | "conditional" | null;
+    /** It is in a sequence or a conditional: the parser splits that text at ", then", ". ", "if you do", "otherwise". */
+    inComposite: boolean;
+    /** It is one line of a "choose one-" or a roll. */
+    line: boolean;
+    /** With `line`: the "choose one-" or the roll comes after a period (the parser splits the whole text first). */
+    lineAfterPeriod: boolean;
+    /** It comes after "you may" or "they". */
+    afterVerbWord: boolean;
+    /** Under a "they" trigger: the parser reads it for that player only without "you" in it. */
+    they: boolean;
+    /** Right after a trigger's "they" that reads "they may", "they must" (Trigger.theyMay). */
+    theyMay: boolean;
+    /** After "choose … . They ": "you" is written "they" (asThey), and the text can't say "your". */
+    theyIsYou: boolean;
+    /** The leaf just before it, joined by ", then" (ONLY_AFTER). */
+    after?: string;
+    /** It is a roll's result, or part of one (ONLY_RESULT). */
+    result: boolean;
+    /** The ability's cost (COST_OF_LEAF): what the effect at depth 1 may read. */
+    cost?: string;
+    /** This card was destroyed before it ("Destroy this: …", "Destroy this. If you do, …"): AFTER_DESTROY_THIS. */
+    destroyed?: boolean;
+    /** The card is a monster, and "you" a player (a trigger's `as`): ABOUT_THIS_MONSTER. */
+    thisIsMonster?: boolean;
+    /** The trigger of the ability it is the effect of. */
+    trigger?: string;
+    /**
+     * It is in what follows "at the end of the turn, " (or another text that takes all that follows it), which comes after
+     * a period: the parser splits the whole text at its first ", then" before it reads that.
+     */
+    heldAfterPeriod?: boolean;
+     depth: number;
+}
+
+function checkNumbers(slots: readonly Slot[] | undefined, n: readonly number[] | undefined, path: (string | number)[], issues: CatalogueIssue[]): void {
+    const count = slots?.length ?? 0;
+    if ((n?.length ?? 0) !== count) {
+        issues.push({ path, message: `Expected ${count} number(s).` });
+        return;
+    }
+    slots?.forEach(([min, max], i) => {
+        const v = n![i]!;
+        if (!Number.isInteger(v) || v < min || v > max) issues.push({ path: [...path, "n", i], message: `Must be between ${min} and ${max}.` });
+    });
+}
+
+/**
+ * Whether it works on its own here, or with what "them" is. The referent runs were made from a player's card and from a
+ * monster: a loot card or an event is "you" as a player's card is (checked by the catalogue test).
+ */
+function leafWorks(leaf: Leaf, ctx: Context): boolean {
+    const works = leaf.works.split(" ");
+    // A room's abilities were run from a room ("o"): "this" is the room, "you" the active player. A trinket's, from an item
+    // or, where only a trinket ran it, from a trinket ("t").
+    const where = ctx.kind === "room" && ctx.family === "p" ? ["o"] : ctx.kind === "trinket" && ctx.family === "p" ? ["p", "t"] : [ctx.family];
+    if (ctx.thisIsMonster && ABOUT_THIS_MONSTER.has(leaf.id)) where.push("m");
+    return usesReferent(leaf, ctx) || ctx.modes.every(mode => where.some(w => works.includes(w + mode)));
+}
+
+/** Whether a roll's result rolls again (ONLY_RESULT). */
+function rollsAgain(node: EffectNode): boolean {
+    return node.kind === "leaf" ? ONLY_RESULT.has(node.id) : node.kind === "sequence" && node.parts.some(rollsAgain);
+}
+
+/** Whether it acts on what "them" is, whatever it is. A chosen one must be named ("the player who killed it" isn't). */
+function usesReferent(leaf: Leaf, ctx: Pick<Context, "family" | "gives" | "chosen">): boolean {
+    const needs = leaf.needs?.split(" ") ?? [];
+    const family = ctx.family === "m" ? "m" : "p";
+    return ctx.gives !== undefined && ctx.gives.split("").every(r => needs.includes(family + r)) && (!ctx.chosen || NAMES_THE_CHOSEN.test(leaf.text));
+}
+
+const NAMES_THE_CHOSEN = /\b(them|they|their|that player)\b/;
+
+/**
+ * A line of "choose one-" or of a roll: an effect, or effects one after the other ("Discard your hand, then loot 3.",
+ * "Take 2 damage. Search the treasure deck for a guppy item, gain it, then shuffle the treasure deck."), or
+ * this card becoming an item (a roll's result: Pills!, Brea in Distress).
+ */
+function isLine(node: EffectNode): boolean {
+    return node.kind === "leaf" || node.kind === "becomesItem" || (node.kind === "sequence" && node.parts.every((p, i) => p.kind === "leaf" || (i === node.parts.length - 1 && isLine(p))));
+}
+
+/** Whether the effect, as it starts, acts on what "them" is: a choice must be followed by what happens to the chosen one. */
+function startsWithReferent(node: EffectNode, ctx: Pick<Context, "family" | "gives" | "chosen">): boolean {
+    switch (node.kind) {
+        case "leaf": {
+            const leaf = leafById.get(node.id);
+            return leaf !== undefined && (usesReferent(leaf, ctx) || (REFERS_BACK[leaf.id] === "them" && ctx.gives !== undefined && NAMES_THE_CHOSEN.test(leaf.text)));
+        }
+        case "youMay": return startsWithReferent(node.effect, ctx);
+        case "sequence": return node.parts.length > 0 && startsWithReferent(node.parts[0]!, ctx);
+        case "chooseOne": return node.options.some(o => startsWithReferent(o, ctx));
+        case "roll": return node.results.some(r => startsWithReferent(r.effect, ctx));
+        default: return false;
+    }
+}
+
+function checkEffect(node: EffectNode, ctx: Context, path: (string | number)[], issues: CatalogueIssue[]): void {
+    if (ctx.depth > CUSTOM_CARD_LIMITS.effectTreeDepth) {
+        issues.push({ path, message: `At most ${CUSTOM_CARD_LIMITS.effectTreeDepth} levels of nesting.` });
+        return;
+    }
+    const inner = (over: Partial<Context>): Context => ({ ...ctx, depth: ctx.depth + 1, leads: true, followed: null, inComposite: false, line: false, afterVerbWord: false, continues: false, theyMay: false, after: undefined, result: false, ...over });
+    switch (node.kind) {
+        case "leaf": {
+            const leaf = leafById.get(node.id);
+            if (!leaf) { issues.push({ path, message: `Unknown effect "${node.id}".` }); return; }
+            checkNumbers(leaf.slots, node.n, path, issues);
+            const t = leaf.text;
+            // As it reads after "they": "they must …" (Trigger.theyMay), "they recharge an item they control" (asThey).
+            const afterThey = ctx.theyMay && /^you must /.test(t) ? t.slice("you must ".length) : ctx.theyIsYou ? asThey(t) : t;
+            // "Recharge it" after "flip an eternal item you control if able, then": audited as one text with it (AUDITED_IN).
+            const onlyAfter = ONLY_AFTER[leaf.id];
+            const cost = COST_OF_LEAF.get(leaf.id);
+            if (leaf.kind === "static") issues.push({ path, message: "A lasting ability: only a passive ability on its own." });
+            else if (NOT_OFFERED[leaf.id]) issues.push({ path, message: `Not offered: ${NOT_OFFERED[leaf.id]}.` });
+            else if (CHOICE_LEAVES.has(leaf.id)) issues.push({ path, message: "Say what happens to the chosen one: use \"choose a player, then …\"." });
+            else if (onlyAfter) {
+                if (!ctx.after || !onlyAfter.includes(ctx.after))
+                    issues.push({ path, message: `Is about what the effect before it gave: only right after "${onlyAfter.map(id => leafById.get(id)?.text ?? id).join("\" or \"")}", joined with ", then".` });
+            } else if (!leafWorks(leaf, ctx)) issues.push({ path, message: ctx.gives === undefined && leaf.needs ? "Needs to know who or what it is about (\"them\", \"it\"): choose a player first, or use a trigger that tells." : "Doesn't work on this kind of card, or here." });
+            if (cost && (ctx.cost !== cost || ctx.depth !== 1))
+                issues.push({ path, message: `Reads what its cost did: only as the whole effect, after "${costById.get(cost)?.text ?? cost}".` });
+            if (ONLY_RESULT.has(leaf.id) && !ctx.result) issues.push({ path, message: "Only as a roll's result." });
+            if (AFTER_DESTROY_THIS.has(leaf.id) && (ctx.kind === "item" || ctx.kind === "trinket") && !ctx.destroyed)
+                issues.push({ path, message: "On a card in play, only once it is destroyed: after \"destroy this\" (as the cost, or \"Destroy this. If you do, …\")." });
+            if (t.endsWith(".") && ctx.followed) issues.push({ path, message: "Ends its text: put it last." });
+            if (CLEARS_TARGETS.has(leaf.id) && ctx.followed) issues.push({ path, message: "Clears the targets of what follows: put it last." });
+            if (TAKES_TARGETS_LEFT.has(leaf.id) && (ctx.followed === "then" || ctx.followed === "and"))
+                issues.push({ path, message: "Its number of targets is up to you, so it would take those of what follows: put it last, or join with a period." });
+            if (ctx.gives && ctx.gives.split("").some(r => leaf.presetBy?.split(" ").includes(r)))
+                issues.push({ path, message: ctx.chosen ? "It would act on the chosen one instead of letting you choose." : "Under this trigger, it would act on what the trigger is about instead of letting you choose." });
+            if (ctx.chosen && ctx.gives?.includes("m") && /\bthat player\b(?! or monster)/.test(t)) issues.push({ path, message: "Says \"that player\": the chosen one may be a monster." });
+            if (ctx.chosen && ctx.periodBefore && CHOSEN_ONLY_AFTER_THEN.has(leaf.id)) issues.push({ path, message: "Join it to the choice with \", then\"." });
+            if (ctx.periodBefore && t.includes(", then")) issues.push({ path, message: "Says \", then\": the text before it can't end with a period. Join with \", then\"." });
+            const refersBack = REFERS_BACK[leaf.id];
+            if (refersBack === "this" && !(ctx.aboutThis && ctx.family === "m")) issues.push({ path, message: "Says \"it\": only after a trigger about this monster (\"each time this takes damage, \")." });
+            if (refersBack === "thisCard" && !ctx.aboutThis) issues.push({ path, message: "Says \"it\": only after a trigger about this card (\"when this enters play, \")." });
+            if (refersBack === "them" && ctx.gives === undefined && !ctx.they) issues.push({ path, message: "Says who it is about as if it were known: choose a player first, or use a trigger that tells who." });
+            if (/^then\b/.test(t) && !ctx.continues) issues.push({ path, message: "Starts with \"then\": put it after another effect and a period." });
+            if (!thisFits(t, ctx.kind)) issues.push({ path, message: "Says what \"this\" does, which doesn't fit this kind of card." });
+            if (ctx.inTrigger && /^(when|each time|the first time)\b/.test(t)) issues.push({ path, message: "A trigger inside a trigger: make it an ability of its own." });
+            if (ctx.chosen && ctx.gives === "p" && /\bthat player or monster\b/.test(t)) issues.push({ path, message: "Says \"or monster\": choose a player or monster." });
+            if (ctx.line && t.includes("\n")) issues.push({ path, message: "Takes several lines: can't be an option or a roll's result." });
+            if (ctx.afterVerbWord && !VERB.test(afterThey)) issues.push({ path, message: "Doesn't read after \"you may\" or \"they\"." });
+            // After a choice's "they", the parser reads the text only if no "you" is left once "you" is written "they".
+            if (ctx.they && (ctx.theyIsYou ? afterThey.includes("you") : /\byou\b|\byour\b/.test(afterThey)))
+                issues.push({ path, message: "Says \"you\" or \"your\": doesn't read after \"they\"." });
+            // "They …" leads only without "you" in what follows (the parser's "they" branch).
+            if (ctx.leads && ctx.followed && LEADS_THE_TEXT.test(t) && !(/^they\b/.test(t) && t.includes("you"))) issues.push({ path, message: "Can't be followed by another effect: put it last." });
+            // "Kill a monster and loot 1" is read as one kill (a ", then" or a period is split first).
+            if (ctx.followed === "and" && /^kill / .test(t)) issues.push({ path, message: "Can't be followed by \"and\": join with \", then\" or a period." });
+            if (ctx.inComposite && /if you do, |otherwise, /.test(t)) issues.push({ path, message: "Already says \"if you do\" or \"otherwise\": can't be part of a sequence." });
+            if (ctx.followed === "then" && t.includes(", then")) issues.push({ path, message: "Already says \", then\": put it last." });
+            if (ctx.followed === "period" && (t.includes(".") || t.includes(", then"))) issues.push({ path, message: "Has several sentences: put it last, or join with \", then\"." });
+            return;
+        }
+        case "youMay": {
+            if (ctx.family === "m") issues.push({ path, message: MONSTER_DOESNT_DECIDE });
+            if (ctx.followed === "then" || ctx.followed === "period") issues.push({ path, message: "\"You may\" would cover what follows: put it last, or use \"otherwise\"." });
+            // "They may …" right after a trigger's "they" that reads it (Trigger.theyMay).
+            if (ctx.afterVerbWord && !ctx.theyMay) issues.push({ path, message: "\"You may\" can't follow \"you may\" or \"they\"." });
+            checkEffect(node.effect, inner({ modes: ["r"], afterVerbWord: true }), [...path, "effect"], issues);
+            return;
+        }
+        case "chooseOne": {
+            if (ctx.followed) issues.push({ path, message: "\"Choose one\" takes the lines after it: put it last." });
+            if (ctx.line) issues.push({ path, message: "Can't be inside an option or a roll's result." });
+            if (node.options.length < 2 || node.options.length > 4) issues.push({ path, message: "2 to 4 options." });
+            const texts = node.options.map(renderEffect);
+            if (new Set(texts).size !== texts.length) issues.push({ path, message: "Two options are the same." });
+            if (ctx.family === "m") issues.push({ path, message: MONSTER_DOESNT_DECIDE });
+            if (ctx.chosen && ctx.modes.includes("s"))
+                issues.push({ path, message: "Here, the options can't be about the chosen one: start with \"choose another player.\", or use a roll." });
+            if (ctx.chosen && node.options.some(o => o.kind === "leaf" && CHOSEN_ONLY_AFTER_THEN.has(o.id)))
+                issues.push({ path, message: "An option can't be about the chosen one this way: join it to the choice with \", then\"." });
+            // Options are parsed with their targets chosen on activation, and chosen on resolve when the choice is.
+            const modes: Mode[] = ctx.modes.includes("r") ? ["s", "r"] : ["s"];
+            node.options.forEach((o, i) => {
+                if (!isLine(o)) issues.push({ path: [...path, "options", i], message: "An option is an effect, or effects one after the other." });
+                checkEffect(o, inner({ modes, line: true, lineAfterPeriod: ctx.periodBefore, inComposite: ctx.inComposite }), [...path, "options", i], issues);
+            });
+            return;
+        }
+        case "roll": {
+            const byActivePlayer = node.by === "activePlayer";
+            if (ctx.family === "m" && !byActivePlayer) issues.push({ path, message: MONSTER_DOESNT_DECIDE });
+            // On a monster, a trigger about the active player ("at the start of each turn, ") makes them "you": the card still
+            // says "the active player rolls-", as official monsters do (Evis, The Adversary). Elsewhere the roll is "you"'s.
+            const theirs = ctx.family !== "m" && ctx.kind !== "monster";
+            if (theirs && byActivePlayer) issues.push({ path, message: "On a player's card, the roll is theirs: \"roll-\"." });
+            if (ctx.followed) issues.push({ path, message: "A roll takes the lines after it: put it last." });
+            if (ctx.line) issues.push({ path, message: "Can't be inside an option or a roll's result." });
+            if (node.results.length < 1 || node.results.length > 6) issues.push({ path, message: "1 to 6 results." });
+            if (node.times !== undefined && (byActivePlayer || !Number.isInteger(node.times) || node.times < 2 || node.times > 3))
+                issues.push({ path, message: byActivePlayer ? "The active player rolls once." : "Rolled 2 or 3 times." });
+            // "Roll again" on every face would never end.
+            if (node.results.reduce((faces, r) => faces + (rollsAgain(r.effect) ? r.to - r.from + 1 : 0), 0) >= 6)
+                issues.push({ path, message: "Some face must not roll again." });
+            let next = 1;
+            node.results.forEach((r, i) => {
+                if (!Number.isInteger(r.from) || !Number.isInteger(r.to) || r.from < next || r.to < r.from || r.to > 6)
+                    issues.push({ path: [...path, "results", i], message: "Faces from 1 to 6, in order, each at most once." });
+                next = Math.max(next, r.to + 1);
+                if (!isLine(r.effect) || (byActivePlayer && r.effect.kind !== "leaf"))
+                    issues.push({ path: [...path, "results", i], message: byActivePlayer ? "A result of the active player's roll is a single effect." : "A result is an effect, or effects one after the other." });
+                checkEffect(r.effect, inner({ modes: [byActivePlayer && ctx.family === "m" ? "a" : "r"], line: true, lineAfterPeriod: ctx.periodBefore, inComposite: ctx.inComposite, result: true }), [...path, "results", i, "effect"], issues);
+            });
+            return;
+        }
+        case "sequence": {
+            if (node.parts.length < 2 || node.parts.length > 4) issues.push({ path, message: "2 to 4 effects." });
+            if (ctx.followed) issues.push({ path, message: "A sequence can't be followed by another effect in the same text." });
+            // "A. roll-\n1: B, then C": the parser splits the whole text at its first ", then", inside the roll.
+            if (ctx.line && ctx.lineAfterPeriod && node.link === "then") issues.push({ path, message: "After a period, a result or an option can't say \", then\": use a period." });
+            // "A. At the end of the turn, B, then C": the parser splits at ", then" first, and C would happen now.
+            if (ctx.heldAfterPeriod && node.link === "then") issues.push({ path, message: "After a period, what happens at the end of the turn can't say \", then\": use a period." });
+            node.parts.forEach((part, i) => {
+                const last = i === node.parts.length - 1;
+                // After "A. ", B's targets are chosen as it happens: B is always parsed as chosen on activation (whatever the
+                // mode of A), its targets then chosen as it resolves (parseSequence, selectTargetsOnResolveEffect).
+                const modes: Mode[] = node.link === "period" && i > 0 ? ["s"] : ctx.modes;
+                if (part.kind === "conditional" || (part.kind === "sequence" && (!last || part.link === node.link)))
+                    issues.push({ path: [...path, "parts", i], message: "Effects one after the other go in the last effect only, joined the other way." });
+                // "A and B" is read as "A if you do, B" once the text has no ", then", period or "if you do" left to split at
+                // (parseSplittedEffect): each side a single effect in one sentence, and "and" only between them.
+                if (node.link === "and") {
+                    const text = part.kind === "leaf" ? leafById.get(part.id)?.text ?? "" : "";
+                    if (part.kind !== "leaf") issues.push({ path: [...path, "parts", i], message: "Joined with \"and\": a single effect." });
+                    else if (/[.\n]|, then|if you do|otherwise/.test(text)) issues.push({ path: [...path, "parts", i], message: "Has several sentences or lines: can't be joined with \"and\"." });
+                    else if (!last && text.includes(" and ")) issues.push({ path: [...path, "parts", i], message: "Says \"and\" itself: put it last." });
+                }
+                // The chosen one is given to the first effect only; a trigger's referent stays with every effect.
+                const referent = i === 0 || !ctx.chosen ? {} : { gives: undefined, chosen: false };
+                // What follows "A, then " or "A. " is read as a text of its own: it leads it ("the active player …").
+                // After "A. ", the parser has split at the first ", then" already: B's own ", then" would have been split.
+                const periodBefore = i === 0 ? ctx.periodBefore : node.link === "period" || (node.link === "and" && ctx.periodBefore);
+                const previous = node.parts[i - 1];
+                const after = node.link === "then" && previous?.kind === "leaf" ? previous.id : undefined;
+                const destroyed = ctx.destroyed || node.parts.slice(0, i).some(p => p.kind === "leaf" && p.id === "destroy-this");
+                checkEffect(part, { ...ctx, ...referent, periodBefore, continues: i > 0 && node.link === "period", depth: ctx.depth + 1, modes, leads: i === 0 ? ctx.leads : true, followed: last ? null : node.link, inComposite: true, line: ctx.line, afterVerbWord: i === 0 && ctx.afterVerbWord, theyMay: i === 0 && ctx.theyMay, after, destroyed }, [...path, "parts", i], issues);
+            });
+            return;
+        }
+        case "choose": {
+            if (ctx.followed) issues.push({ path, message: "What follows the choice is about the chosen one: put it last." });
+            if (ctx.line) issues.push({ path, message: "Can't be inside an option or a roll's result." });
+            if (ctx.afterVerbWord) issues.push({ path, message: "Doesn't read after \"you may\" or \"they\"." });
+            if (ctx.gives !== undefined) issues.push({ path, message: "Already about someone: \"them\" would be unclear." });
+            if (node.who === "anotherPlayer" && node.link !== "period") issues.push({ path, message: "\"Choose another player\" is followed by a new sentence." });
+            if (node.link === "then" && ctx.periodBefore) issues.push({ path, message: "After a period, join the choice with a period too." });
+            // "Choose another player. A": A is read on its own, its targets chosen as it resolves. "Choose a player. A": A's
+            // targets are chosen as it resolves. "Choose a player, then A": A's targets are chosen with the player.
+            // "They A": A is read on its own for the chosen player, its targets chosen as it resolves; it can't say "you".
+            if (node.they) {
+                if (node.who === "playerOrMonster") issues.push({ path, message: "\"They\" is a player: choose a player." });
+                if (node.effect.kind !== "leaf") issues.push({ path: [...path, "effect"], message: "After \"they\", a single effect." });
+                // The parser reads the rest with each "they" as "you": a text that says "they" itself would change.
+                else if (/they/.test(leafById.get(node.effect.id)?.text ?? "")) issues.push({ path: [...path, "effect"], message: "Says \"they\" itself: it would be read as \"you\" after \"they\"." });
+                checkEffect(node.effect, inner({ family: "p", modes: ["r"], gives: undefined, chosen: false, afterVerbWord: true, they: true, theyIsYou: true, inComposite: true, periodBefore: node.link === "period" && node.who !== "anotherPlayer" }), [...path, "effect"], issues);
+                return;
+            }
+            const modes: Mode[] = node.who === "anotherPlayer" ? ["r"] : node.link === "period" ? ["s"] : ctx.modes;
+            const sub = inner({ modes, gives: CHOSEN_GIVES[node.who], chosen: true, inComposite: true, periodBefore: node.link === "period" && node.who !== "anotherPlayer" });
+            checkEffect(node.effect, sub, [...path, "effect"], issues);
+            if (!startsWithReferent(node.effect, sub))
+                issues.push({ path: [...path, "effect"], message: node.who === "playerOrMonster" ? "Say what happens to the chosen player or monster, in words that fit both." : "Say what happens to the chosen player (\"them\", \"that player\")." });
+            return;
+        }
+        case "conditional": {
+            if (ctx.followed || ctx.inComposite) issues.push({ path, message: "\"If you do\"/\"otherwise\" must be the whole effect." });
+            // After a trigger's "they", "you" in "if you do" would be read as another player.
+            if (ctx.they) issues.push({ path, message: "Doesn't read after \"they\"." });
+            // What happened is what the effect before says: a sequence always says it did.
+            if (node.first.kind !== "leaf" && !(node.first.kind === "youMay" && node.first.effect.kind === "leaf"))
+                issues.push({ path: [...path, "first"], message: "A single effect (or \"you may\" and one) before \"if you do\" or \"otherwise\"." });
+            if (node.second.kind === "conditional") issues.push({ path, message: "Only one \"if you do\" or \"otherwise\"." });
+            if (node.link === "otherwise" && node.first.kind !== "youMay") issues.push({ path: [...path, "first"], message: "\"Otherwise\" follows a \"you may\"." });
+            checkEffect(node.first, { ...ctx, depth: ctx.depth + 1, leads: ctx.leads, followed: "conditional", inComposite: true, line: false }, [...path, "first"], issues);
+            // "A. If you do, B": a period ends A, so B is read as after a period (see the sequence above).
+            checkEffect(node.second, { ...ctx, depth: ctx.depth + 1, modes: ["s"], leads: true, followed: null, inComposite: true, line: false, afterVerbWord: false, periodBefore: false, continues: false, destroyed: ctx.destroyed || (node.link === "ifYouDo" && node.first.kind === "leaf" && node.first.id === "destroy-this") }, [...path, "second"], issues);
+            return;
+        }
+        case "atEndOfTurn":
+        case "tillEndOfTurn":
+        case "condition": {
+            // Read where a text starts with it (parseTriggeredEffect, the "if a non-active player died, " prefix): all that
+            // follows is its effect, parsed as a text of its own with its targets chosen as it happens.
+            if (ctx.followed) issues.push({ path, message: "Takes all that follows it: put it last." });
+            if (ctx.line) issues.push({ path, message: "Can't be an option or a roll's result." });
+            if (ctx.afterVerbWord) issues.push({ path, message: "Doesn't read after \"you may\" or \"they\"." });
+            if (node.kind === "condition") {
+                if (!CONDITIONS.some(c => c.id === node.id)) issues.push({ path, message: `Unknown condition "${node.id}".` });
+            } else {
+                // A delayed trigger, made as the ability resolves: a trigger's effect would make one each time.
+                if (ctx.inTrigger) issues.push({ path, message: "A delayed effect: only in an ability that is activated or played." });
+                if (node.kind === "atEndOfTurn") {
+                    // On a room or an event, the parser reads "at the end of the turn, " as each turn's (a lasting ability).
+                    if (ctx.kind !== "item" && ctx.kind !== "loot") issues.push({ path, message: "Only on an item or a loot card." });
+                    if (node.played && ctx.kind !== "loot") issues.push({ path, message: "\"The turn this was played\": only on a loot card." });
+                } else {
+                    checkNumbers(TILL_END_OF_TURN_SLOTS, node.n, path, issues);
+                    if (node.n?.length === 2 && node.n[0]! >= node.n[1]!) issues.push({ path: [...path, "n"], message: "Two results, the lower first." });
+                }
+            }
+            checkEffect(node.effect, inner({
+                modes: ["r"], inTrigger: ctx.inTrigger || node.kind !== "condition", inComposite: ctx.inComposite,
+                periodBefore: ctx.periodBefore, heldAfterPeriod: ctx.periodBefore || ctx.heldAfterPeriod,
+            }), [...path, "effect"], issues);
+            return;
+        }
+        case "becomesItem": {
+            // The card itself becomes the item: read where the text starts with it, all that follows is its wording.
+            const where = ctx.kind === "loot" ? !ctx.cost && ctx.family === "l"
+                : ctx.kind === "event" ? true
+                : ctx.kind === "monster" && ctx.depth === 1 && DIES.has(ctx.trigger ?? "");
+            if (!where) issues.push({ path, message: ctx.kind === "monster" ? "A monster becomes an item as it dies: \"when this dies, \"." : "Only a loot card as it is played, an event, or a monster as it dies, becomes an item." });
+            else if (node.card !== ctx.kind || (node.it && node.card !== "monster")) issues.push({ path, message: `Written for another kind of card: the wording for a ${ctx.kind} card.` });
+            if (ctx.followed || ctx.inComposite || ctx.afterVerbWord || (ctx.line && !ctx.result))
+                issues.push({ path, message: "The whole effect, or a roll's result." });
+            if (node.it && !ctx.aboutThis) issues.push({ path, message: "Says \"it\": only after a trigger about this card (\"when this dies, \")." });
+            // A loot card becomes a trinket (passive abilities); an event or a monster, an item.
+            const kind: CardKind = ctx.kind === "loot" ? "trinket" : "item";
+            const ability = node.ability;
+            if (!CARD_ABILITIES[kind].includes(ability.kind) || ability.kind === "level" || ability.kind === "entersAsItem")
+                issues.push({ path: [...path, "ability"], message: kind === "trinket" ? "A loot card becomes an item with a lasting ability or a trigger." : "An item's ↷ or $ ability, lasting ability or trigger." });
+            else {
+                if (ability.kind === "tap" && ability.cost) issues.push({ path: [...path, "ability"], message: "Written on one line: a ↷ ability with a cost would be read without it. Use a $ ability." });
+                for (const issue of validateAbility(ability, kind)) issues.push({ ...issue, path: [...path, "ability", ...issue.path] });
+                const text = itemAbilityText(ability);
+                if (text.includes("\n")) issues.push({ path: [...path, "ability"], message: "Takes several lines: the item's ability is written on one line." });
+                if (text.includes("\"")) issues.push({ path: [...path, "ability"], message: "Has quotes: it would end the item's ability." });
+            }
+            return;
+        }
+    }
+}
+
+/** Whether the engine runs this ability correctly on this kind of card. Empty when it does. */
+export function validateAbility(node: AbilityNode, kind: CardKind): CatalogueIssue[] {
+    const issues: CatalogueIssue[] = [];
+    if (!CARD_ABILITIES[kind].includes(node.kind)) issues.push({ path: [], message: `${/^[aeiou]/.test(kind) ? "An" : "A"} ${kind} card can't have this kind of ability.` });
+    const family: Family = node.kind === "paid" && kind === "loot" ? "l" : CARD_FAMILY[kind];
+    const top: Context = { family, modes: ["s"], kind, inTrigger: false, chosen: false, periodBefore: false, continues: false, aboutThis: false, leads: true, followed: null, inComposite: false, line: false, afterVerbWord: false, they: false, theyMay: false, theyIsYou: false, result: false, lineAfterPeriod: false, depth: 1 };
+    switch (node.kind) {
+        case "tap":
+        case "paid": {
+            // "[Tap Effect] A:\nB" is a cost and an effect: an effect whose first line ends with ":" would be read as a cost.
+            if (node.kind === "tap" && !node.cost && renderEffect(node.effect).split("\n")[0]!.trim().endsWith(":"))
+                issues.push({ path: ["effect"], message: "Its first line would be read as a cost: give the ↷ ability a cost, or another effect first." });
+            if (node.cost) {
+                const cost = costById.get(node.cost.id);
+                if (!cost) issues.push({ path: ["cost"], message: `Unknown cost "${node.cost.id}".` });
+                else checkNumbers(cost.slots, node.cost.n, ["cost"], issues);
+            } else if (node.kind === "paid") issues.push({ path: ["cost"], message: "A $ ability has a cost." });
+            checkEffect(node.effect, { ...top, cost: node.cost?.id, destroyed: node.cost?.id === "destroy-this" }, ["effect"], issues);
+            break;
+        }
+        case "play":
+            checkEffect(node.effect, top, ["effect"], issues);
+            break;
+        case "event":
+            checkEffect(node.effect, { ...top, modes: ["r"] }, ["effect"], issues);
+            break;
+        case "static": {
+            const leaf = leafById.get(node.id);
+            if (!leaf) { issues.push({ path: [], message: `Unknown ability "${node.id}".` }); break; }
+            checkNumbers(leaf.slots, node.n, [], issues);
+            if (NOT_OFFERED[leaf.id]) issues.push({ path: [], message: `Not offered: ${NOT_OFFERED[leaf.id]}.` });
+            if (leaf.kind !== "static") issues.push({ path: [], message: "Not a lasting ability: put it under a trigger, or in a ↷ ability." });
+            // A room's were run from a room ("o"), a trinket's from an item or a trinket ("t").
+            else if (!leaf.works.split(" ").some(w => (kind === "room" ? ["o"] : kind === "trinket" ? ["p", "t"] : [family]).includes(w[0]!))) issues.push({ path: [], message: "Doesn't work on this kind of card." });
+            else if (!thisFits(leaf.text, kind)) issues.push({ path: [], message: "Says what \"this\" does, which doesn't fit this kind of card." });
+            break;
+        }
+        case "trigger": {
+            const trigger = triggerById.get(node.id);
+            if (!trigger) { issues.push({ path: [], message: `Unknown trigger "${node.id}".` }); break; }
+            checkNumbers(trigger.slots, node.n, [], issues);
+            if (!trigger.on.includes(family === "m" ? "m" : "p") || (trigger.cards && !trigger.cards.includes(kind)))
+                issues.push({ path: [], message: "This trigger doesn't fit this kind of card." });
+            if (trigger.noOr && renderEffect(node.effect).includes(" or "))
+                issues.push({ path: ["effect"], message: "Says \"or\": would be read as another trigger (\"would roll a 1 or 2\")." });
+            if (trigger.theyAsYou && renderEffect(node.effect).includes("they"))
+                issues.push({ path: ["effect"], message: "Says \"they\" itself: it would be read as \"you\" after \"they\"." });
+            const as = trigger.as && !(trigger.thisStays && /^this\b/.test(renderEffect(node.effect))) ? trigger.as : undefined;
+            checkEffect(node.effect, { ...top, family: as ?? family, thisIsMonster: as !== undefined && family === "m", modes: ["r"], gives: trigger.gives, inTrigger: true, trigger: node.id, aboutThis: /\bthis\b/.test(trigger.text), afterVerbWord: trigger.they === true, they: trigger.they === true, theyMay: trigger.theyMay === true }, ["effect"], issues);
+            break;
+        }
+        case "level": {
+            if (!Number.isInteger(node.level) || node.level < 1 || node.level > MAX_LEVEL) issues.push({ path: ["level"], message: `A level from 1 to ${MAX_LEVEL}.` });
+            if (node.ability.kind !== "static" && node.ability.kind !== "trigger") issues.push({ path: ["ability"], message: "A lasting ability or a trigger." });
+            else for (const issue of validateAbility(node.ability, kind)) issues.push({ ...issue, path: ["ability", ...issue.path] });
+            break;
+        }
+        case "entersAsItem":
+            break; // its other abilities: see validateCard and abilityKind
+        case "soul": {
+            const inner = node.ability;
+            if (inner.kind !== "static" && inner.kind !== "trigger") { issues.push({ path: ["ability"], message: "A lasting ability or a trigger." }); break; }
+            // Its controller's, as a card they control: "you" is the player, and "this" would be the soul.
+            for (const issue of validateAbility(inner, "item")) issues.push({ ...issue, path: ["ability", ...issue.path] });
+            if (/\bthis\b/.test(renderAbility(inner).toLowerCase())) issues.push({ path: ["ability"], message: "Says \"this\": a soul's ability is about the player who controls it, not the card." });
+            if (SOUL_UNSUPPORTED[inner.id]) issues.push({ path: ["ability"], message: `Not from a soul: ${SOUL_UNSUPPORTED[inner.id]}.` });
+            break;
+        }
+    }
+    const text = renderAbility(node);
+    if (text.length > CUSTOM_CARD_LIMITS.charactersPerAbility) issues.push({ path: [], message: `At most ${CUSTOM_CARD_LIMITS.charactersPerAbility} characters.` });
+    return issues;
+}
+
+/** The highest level a "[LVn Effect]" ability can have (official cards go up to 25). */
+export const MAX_LEVEL = 30;
+/** Abilities that give a card levels: its "[LVn Effect]" abilities need one. */
+const GIVES_LEVELS = /\bthis levels up\b|\bthis starts at level\b/;
+/** Abilities about the card being attacked: on a room or an item, it needs "This room/item can be attacked." */
+const ABOUT_BEING_ATTACKED = /\bagainst this\b|^when an attack is declared on this\b/i;
+
+/**
+ * What the card's abilities need from each other, once each is valid on its own (validateAbility). Each issue's path
+ * starts with the ability's index.
+ * - A "[LVn Effect]" ability needs another one that gives the card levels ("this levels up", "this starts at level").
+ * - On a room or an item, an ability about being attacked needs "This room can be attacked." ("This item …"), and the
+ *   card its stats (customCards.ts).
+ * - The card becomes an item once at most ("this becomes an item with" is found by its text). An event that becomes an
+ *   item as it enters play has the item's abilities besides (abilityKind), at least one; an event that becomes an item
+ *   with "…" has no other ability (the engine runs only that one on the event).
+ */
+export function validateCard(abilities: readonly AbilityNode[], kind: CardKind): CatalogueIssue[] {
+    const issues: CatalogueIssue[] = [];
+    const texts = abilities.map(renderAbility);
+    const levels = abilities.some((a, i) => a.kind !== "level" && GIVES_LEVELS.test(texts[i]!.toLowerCase()));
+    const attackable = abilities.some(a => a.kind === "static" && CAN_BE_ATTACKED.has(a.id));
+    const entersAsItem = abilities.filter(a => a.kind === "entersAsItem").length;
+    const becomesItem = texts.filter(t => BECOMES_ITEM_WITH.test(t)).length;
+    abilities.forEach((a, i) => {
+        if (a.kind === "level" && !levels)
+            issues.push({ path: [i], message: "Has a level: the card needs an ability that gives it levels (\"this levels up\", \"this starts at level\")." });
+        if ((kind === "room" || kind === "item") && !attackable && ABOUT_BEING_ATTACKED.test(texts[i]!))
+            issues.push({ path: [i], message: `Is about this ${kind} being attacked: give the card "This ${kind} can be attacked." and its stats.` });
+        if (entersAsItem > 0 && (ABOUT_BEING_ATTACKED.test(texts[i]!) || (a.kind === "static" && CAN_BE_ATTACKED.has(a.id))))
+            issues.push({ path: [i], message: "An event has no stats: the item it becomes can't be attacked." });
+        if ((a.kind === "entersAsItem" && entersAsItem > 1) || (BECOMES_ITEM_WITH.test(texts[i]!) && (becomesItem > 1 || entersAsItem > 0)))
+            issues.push({ path: [i], message: "The card becomes an item once." });
+        if (kind === "event" && becomesItem > 0 && entersAsItem === 0 && abilities.length > 1 && !BECOMES_ITEM_WITH.test(texts[i]!))
+            issues.push({ path: [i], message: "An event that becomes an item with an ability has no other ability." });
+    });
+    if (entersAsItem > 0 && abilities.length === entersAsItem)
+        issues.push({ path: [abilities.findIndex(a => a.kind === "entersAsItem")], message: "Give the item it becomes an ability." });
+    return issues;
+}
+
+const BECOMES_ITEM_WITH = /\b(this|it) becomes an item with "/i;
+
+/**
+ * The kind of card an ability is validated for (validateAbility): an event that becomes an item as it enters play
+ * ("When this enters play, it becomes an item. …", Golden Idol) has its other abilities as the item's.
+ */
+export function abilityKind(abilities: readonly AbilityNode[], kind: CardKind, ability: AbilityNode): CardKind {
+    return kind === "event" && ability.kind !== "entersAsItem" && abilities.some(a => a.kind === "entersAsItem") ? "item" : kind;
+}
