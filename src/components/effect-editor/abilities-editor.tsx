@@ -5,12 +5,13 @@
  * `useAbilitiesEditor` holds what the parts share (the blocks' keys, the readings); `AbilityTags`, `AbilityList` and
  * `AbilityCardIssues` draw them where the page wants them, and `AbilitiesEditor` draws all three in that order.
  */
+import { useLanguageContext } from "@/components/contexts/language-context";
+import type { SerializedTranslation } from "@/shared/api";
 import type { AbilityReading } from "@/shared/effectEditor";
 import { cn } from "@/utils/cn";
-import { useId, useMemo, useRef, type ReactNode } from "react";
+import { Fragment, useId, useMemo, useRef, type ReactNode } from "react";
 import {
   AMBUSH,
-  abilityName,
   analyzeAbilities,
   isAmbush,
   type AbilitiesAnalysis,
@@ -133,31 +134,34 @@ export const AbilityTags = ({
   editor: AbilitiesEditor;
   heading?: Heading;
 }) => {
+  const { t } = useLanguageContext();
   const { analysis, ids, toggle } = editor;
   const { offered, on, stuck, blocked } = analysis;
   return (
     <>
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        <H className="mr-1 text-sm text-taupe-300 uppercase">Tags</H>
+        <H className="mr-1 text-sm text-taupe-300 uppercase">
+          {t("effectEditor.tags.heading")}
+        </H>
         {offered.length === 0 && (
           <span className="text-sm text-taupe-400">
-            none for this kind of card
+            {t("effectEditor.tags.none")}
           </span>
         )}
-        {offered.map((t) => {
-          const set = on(t.tag);
-          const off = stuck(t.tag);
+        {offered.map(({ tag }) => {
+          const set = on(tag);
+          const off = stuck(tag);
           return (
             <button
-              key={t.tag}
+              key={tag}
               type="button"
               role="switch"
               aria-checked={set}
               aria-disabled={off || undefined}
-              aria-describedby={off ? `${ids}-why-${t.tag}` : undefined}
-              title={t.about}
+              aria-describedby={off ? `${ids}-why-${tag}` : undefined}
+              title={t(`effectEditor.tags.${tag}.about`)}
               onClick={() => {
-                if (!off) toggle(t.tag);
+                if (!off) toggle(tag);
               }}
               className={cn(
                 "flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm transition-colors",
@@ -174,26 +178,34 @@ export const AbilityTags = ({
                   set ? "bg-amber-300" : "bg-taupe-500",
                 )}
               />
-              {t.label}
+              {t(`effectEditor.tags.${tag}.label`)}
             </button>
           );
         })}
       </div>
+      {offered.map(({ tag }) => {
+        const reason = stuck(tag) ? blocked(tag) : undefined;
+        return (
+          reason && (
+            <p
+              key={tag}
+              id={`${ids}-why-${tag}`}
+              className="text-xs text-taupe-400">
+              {t(reason)}
+            </p>
+          )
+        );
+      })}
       {offered
-        .filter((t) => stuck(t.tag))
-        .map((t) => (
-          <p
-            key={t.tag}
-            id={`${ids}-why-${t.tag}`}
-            className="text-xs text-taupe-400">
-            {t.label} can't be set: {blocked(t.tag)}
-          </p>
-        ))}
-      {offered
-        .filter((t) => on(t.tag))
-        .map((t) => (
-          <p key={t.tag} className="text-sm text-taupe-300">
-            <span className="text-amber-100">{t.label}:</span> {t.about}
+        .filter(({ tag }) => on(tag))
+        .map(({ tag }) => (
+          <p key={tag} className="text-sm text-taupe-300">
+            <span className="text-amber-100">
+              {t("effectEditor.tags.setLabel", {
+                tag: t(`effectEditor.tags.${tag}.label`),
+              })}
+            </span>{" "}
+            {t(`effectEditor.tags.${tag}.about`)}
           </p>
         ))}
     </>
@@ -209,22 +221,25 @@ export const AbilityList = ({
   editor: AbilitiesEditor;
   heading?: Heading;
   /** More messages under a block (by its index), read with its field: the card maker's checks. */
-  messages?: (index: number) => readonly string[];
+  messages?: (index: number) => readonly (string | SerializedTranslation)[];
 }) => {
+  const { t, translateError } = useLanguageContext();
   const { analysis, ids, keys, added, props, setText, add, remove } = editor;
   const { abilities } = props;
   return (
     <section className="flex flex-col gap-5">
-      <H className="text-sm text-taupe-300 uppercase">Abilities</H>
+      <H className="text-sm text-taupe-300 uppercase">
+        {t("effectEditor.abilities.heading")}
+      </H>
       {abilities.map((text, i) => {
         const key = keys[i]!;
         const field = `${ids}-ability-${key}`;
-        const more = messages?.(i) ?? [];
+        const more = (messages?.(i) ?? []).map(translateError);
         return (
           <div key={key} className="flex flex-col gap-1.5">
             {/* Numbered as the blocks are, empty ones too: the messages below use the same numbers. */}
             <label htmlFor={field} className="text-xs text-taupe-300">
-              {abilityName(i)}
+              {t("effectEditor.abilities.name", { number: i + 1 })}
             </label>
             <div className="flex items-start gap-2">
               <div className="min-w-0 flex-1">
@@ -241,8 +256,10 @@ export const AbilityList = ({
               {abilities.length > 1 && (
                 <button
                   type="button"
-                  title={`Remove ${abilityName(i).toLowerCase()}`}
-                  aria-label={`Remove ${abilityName(i).toLowerCase()}`}
+                  title={t("effectEditor.abilities.remove", { number: i + 1 })}
+                  aria-label={t("effectEditor.abilities.remove", {
+                    number: i + 1,
+                  })}
                   onClick={() => remove(i)}
                   className="mt-1.5 cursor-pointer rounded-md px-2 py-1 text-taupe-300 hover:bg-taupe-700 hover:text-white">
                   <span aria-hidden="true">✕</span>
@@ -271,7 +288,7 @@ export const AbilityList = ({
         type="button"
         onClick={add}
         className="cursor-pointer self-start rounded-md bg-taupe-700 px-3 py-1.5 text-sm hover:bg-taupe-600">
-        + Add an ability
+        + {t("effectEditor.abilities.add")}
       </button>
     </section>
   );
@@ -279,6 +296,7 @@ export const AbilityList = ({
 
 /** What the abilities need from each other (validateCard) and the tags' rules. */
 export const AbilityCardIssues = ({ editor }: { editor: AbilitiesEditor }) => {
+  const { t, translateError } = useLanguageContext();
   const { cardIssues, soul, written } = editor.analysis;
   if (cardIssues.length === 0 && !soul) return null;
   return (
@@ -288,18 +306,22 @@ export const AbilityCardIssues = ({ editor }: { editor: AbilitiesEditor }) => {
           typeof issue.path[0] === "number"
             ? written[issue.path[0]]
             : undefined;
+        const message = translateError(issue.message);
         return (
           <p key={i} className="text-red-300">
-            {at && `${abilityName(at.index)}: `}
-            {issue.message}
+            {at
+              ? t("effectEditor.abilities.issueAt", {
+                  ability: t("effectEditor.abilities.name", {
+                    number: at.index + 1,
+                  }),
+                  message,
+                })
+              : message}
           </p>
         );
       })}
       {soul && (
-        <p className="text-taupe-200">
-          "While you control this soul" also needs the monster to be attacked
-          and to give a soul.
-        </p>
+        <p className="text-taupe-200">{t("effectEditor.abilities.soul")}</p>
       )}
     </section>
   );
@@ -313,7 +335,7 @@ export const AbilitiesEditor = ({
 }: AbilitiesEditorProps & {
   /** The level of the "Abilities" heading; "Tags" is one level below. */
   heading?: "h2" | "h3";
-  messages?: (index: number) => readonly string[];
+  messages?: (index: number) => readonly (string | SerializedTranslation)[];
 }) => {
   const editor = useAbilitiesEditor(props);
   return (
@@ -333,6 +355,28 @@ export const Key = ({ children }: { children: ReactNode }) => (
   </kbd>
 );
 
+/**
+ * A translated text with keys in it, written "<key>Ctrl</key>" and drawn as Key. "<button>…</button>" stands for the
+ * ▾ button of the ability field: its text is only read out by screen readers.
+ */
+export const KeyText = ({ text }: { text: string }) => (
+  <>
+    {text.split(/(<key>.*?<\/key>|<button>.*?<\/button>)/).map((part, i) => {
+      const key = /^<key>(.*)<\/key>$/.exec(part);
+      if (key) return <Key key={i}>{key[1]}</Key>;
+      const button = /^<button>(.*)<\/button>$/.exec(part);
+      if (button)
+        return (
+          <Fragment key={i}>
+            <span aria-hidden="true">▾</span>
+            <span className="sr-only">{button[1]}</span>
+          </Fragment>
+        );
+      return part;
+    })}
+  </>
+);
+
 /** What the ability reads as: valid with its card wording, what is wrong with it, or where it stops being read. */
 const Status = ({
   text,
@@ -346,9 +390,10 @@ const Status = ({
   /** Its text as written on cards (analysis.wordings). */
   wording?: string;
   /** Why it stops being read (stopHint). */
-  hint?: string;
+  hint?: string | SerializedTranslation;
   onUse: (text: string) => void;
 }) => {
+  const { t, translateError } = useLanguageContext();
   if (text.trim() === "") return null;
   const best = reading.readings[0];
   if (!best) {
@@ -356,14 +401,13 @@ const Status = ({
     if (text.slice(stop).trim() === "")
       return (
         <p className="text-sm text-taupe-300">
-          Not finished: press <Key>Ctrl</Key>+<Key>Space</Key> or <Key>Alt</Key>
-          +<Key>↓</Key> at the end to see what can come next.
+          <KeyText text={t("effectEditor.status.unfinished")} />
         </p>
       );
     return (
       <div className="flex flex-col gap-0.5 text-sm">
         <p className="text-taupe-200">
-          Not in the catalogue from here:{" "}
+          {t("effectEditor.status.notInCatalogue")}{" "}
           <span className="font-mono whitespace-pre-wrap">
             {text.slice(Math.max(0, stop - 30), stop)}
             <span className="bg-red-500/30 text-red-200 underline decoration-red-400 decoration-wavy">
@@ -371,37 +415,38 @@ const Status = ({
             </span>
           </span>
         </p>
-        {hint && <p className="text-red-300">{hint}</p>}
+        {hint && <p className="text-red-300">{translateError(hint)}</p>}
       </div>
     );
   }
   if (best.issues.length > 0)
     return (
       <div className="flex flex-col gap-0.5 text-sm">
-        {[...new Set(best.issues.map((issue) => issue.message))].map(
-          (message) => (
-            <p key={message} className="text-red-300">
-              {message}
-            </p>
-          ),
-        )}
+        {[
+          ...new Set(best.issues.map((issue) => translateError(issue.message))),
+        ].map((message) => (
+          <p key={message} className="text-red-300">
+            {message}
+          </p>
+        ))}
       </div>
     );
   const card = wording ?? best.text;
   const same = card === text.trim();
   return (
     <div className="flex items-baseline gap-2 text-sm">
-      <span className="text-green-300">✓ Valid</span>
+      <span className="text-green-300">✓ {t("effectEditor.status.valid")}</span>
       {!same && (
         <>
           <span className="min-w-0 flex-1 truncate text-taupe-300">
-            on a card: <span className="font-mono">{card}</span>
+            {t("effectEditor.status.onCard")}{" "}
+            <span className="font-mono">{card}</span>
           </span>
           <button
             type="button"
             onClick={() => onUse(card)}
             className="shrink-0 cursor-pointer rounded-md bg-taupe-700 px-2 py-0.5 text-xs hover:bg-taupe-600">
-            Use this wording
+            {t("effectEditor.status.useWording")}
           </button>
         </>
       )}

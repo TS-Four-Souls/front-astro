@@ -1,11 +1,9 @@
 /**
  * Custom sets of the room (CUSTOM_CARDS_PLAN.md §8): the host uploads `.fscards` files, turns sets on and off
  * and removes them; everyone can browse their cards.
- * UI text is English for now: translations of this panel come with M8.
  */
-import type { CustomSetIssue } from "@/shared/customCards";
 import { CUSTOM_SET_FILE_EXTENSION } from "@/shared/customCards";
-import type { Room } from "@/shared/api";
+import type { Room, SerializedTranslation } from "@/shared/api";
 import { cn } from "@/utils/cn";
 import { useCustomSets, type LoadedCustomSet } from "@/utils/customCards";
 import { uploadCustomSet } from "@/utils/customSetRequests";
@@ -17,21 +15,29 @@ import { useToastContext } from "../board/contexts/toast-context";
 import { Button } from "../button";
 import { useLanguageContext } from "../contexts/language-context";
 import { Popup } from "../popup";
+import type { TranslationKeys } from "translations";
+
+/** Why a set was refused, and its problems: the server's, or the card maker's. */
+interface Rejected {
+  file: string;
+  error: string | SerializedTranslation;
+  issues: readonly { cardId?: string; path: string; message: string | SerializedTranslation }[];
+}
 
 export const CustomSetsPanel = ({ room, canEdit }: { room: Room; canEdit: boolean }) => {
   const sets = useCustomSets();
   const { toast } = useToastContext();
-  const { translateError } = useLanguageContext();
+  const { t, translateError } = useLanguageContext();
   const input = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
-  const [rejected, setRejected] = useState<{ file: string; error: string; issues: CustomSetIssue[] } | null>(null);
+  const [rejected, setRejected] = useState<Rejected | null>(null);
   const [viewing, setViewing] = useState<LoadedCustomSet | null>(null);
 
   /** Uploads a set file, and says how it went: a toast, or why it was refused. */
   async function upload(file: File, name = file.name) {
     const response = await uploadCustomSet(room.id, file);
     if (response.status === 200) {
-      toast("success", "Custom set added", "Deck counts were reset to their defaults.");
+      toast("success", t("customSets.panel.addedToast.title"), t("customSets.panel.addedToast.message"));
     } else {
       setRejected({ file: name, error: response.error, issues: response.issues ?? [] });
     }
@@ -57,23 +63,27 @@ export const CustomSetsPanel = ({ room, canEdit }: { room: Room; canEdit: boolea
       const { loadDraft, draftToArchive } = await import("@/utils/cardMakerDraft");
       const draft = await loadDraft().catch(() => undefined);
       if (draft === undefined) {
-        toast("error", "Card maker", "This browser doesn't let the card maker keep a set: export it from the card maker, then add the file.");
+        toast("error", t("customSets.panel.cardMaker.toastTitle"), t("customSets.panel.cardMaker.noStorage"));
         return;
       }
       if (draft === null || draft.cards.length === 0) {
-        toast("error", "Card maker", "The card maker has no set in this browser yet: open the card maker to make one.");
+        toast("error", t("customSets.panel.cardMaker.toastTitle"), t("customSets.panel.cardMaker.noSet"));
         return;
       }
-      const name = `The card maker's set (${draft.name.trim() || draft.id})`;
+      const name = t("customSets.panel.cardMaker.setName", { name: draft.name.trim() || draft.id });
       const archive = await draftToArchive(draft);
       if (!archive.success) {
-        setRejected({ file: name, error: "It isn't finished: fix these problems in the card maker.", issues: archive.issues });
+        setRejected({
+          file: name,
+          error: { key: "customSets.panel.cardMaker.unfinished" satisfies TranslationKeys },
+          issues: archive.issues,
+        });
         return;
       }
       await upload(archive.file, name);
     } catch (error) {
       console.error("[Custom cards] Could not upload the card maker's set", error);
-      toast("error", "Card maker", "The card maker's set could not be read.");
+      toast("error", t("customSets.panel.cardMaker.toastTitle"), t("customSets.panel.cardMaker.unreadable"));
     } finally {
       setUploading(false);
     }
@@ -81,41 +91,50 @@ export const CustomSetsPanel = ({ room, canEdit }: { room: Room; canEdit: boolea
 
   function setEnabled(setId: string, enabled: boolean) {
     socket.emit("setCustomSetEnabled", { setId, enabled }, (response) => {
-      if (response.status !== 200) toast("error", "Custom set", translateError(response.error));
+      if (response.status !== 200) toast("error", t("customSets.errorToast.title"), translateError(response.error));
     });
   }
 
   function remove(setId: string) {
     socket.emit("removeCustomSet", setId, (response) => {
-      if (response.status !== 200) toast("error", "Custom set", translateError(response.error));
+      if (response.status !== 200) toast("error", t("customSets.errorToast.title"), translateError(response.error));
     });
   }
 
   if (!canEdit && sets.length === 0) return null;
 
+  // The link is the part between <link> and </link>; all of it if a translation has no such part.
+  const [beforeLink = "", link, afterLink = ""] = t("customSets.panel.cardMakerLink").split(/<\/?link>/);
+
   return (
     <div className="mb-12">
       <div className="flex items-center justify-between gap-4">
-        <h3 className="font-main text-xl font-bold">Custom cards</h3>
+        <h3 className="font-main text-xl font-bold">{t("customSets.panel.title")}</h3>
         {canEdit && (
           <div className="flex flex-wrap justify-end gap-2">
             <Button
-              label={uploading ? "Uploading…" : "Add a custom set"}
+              label={uploading ? t("customSets.panel.uploading") : t("customSets.panel.addButton")}
               theme="onSpace"
               disabled={uploading}
               onClick={() => input.current?.click()}
             />
-            <Button label="Upload the card maker's set" theme="onSpace" disabled={uploading} onClick={onUploadCardMakerSet} />
+            <Button
+              label={t("customSets.panel.uploadCardMakerButton")}
+              theme="onSpace"
+              disabled={uploading}
+              onClick={onUploadCardMakerSet}
+            />
             <input ref={input} type="file" accept={`${CUSTOM_SET_FILE_EXTENSION},.zip`} className="hidden" onChange={onFileSelected} />
           </div>
         )}
       </div>
       <p className="mt-2 text-sm opacity-80">
+        {link !== undefined && beforeLink}
         <a href="/card-maker" target="_blank" rel="noopener" className="underline hover:opacity-100">
-          Open the card maker
-          <span className="sr-only"> (opens in a new tab)</span>
-        </a>{" "}
-        to make your own cards.
+          {link ?? beforeLink}
+          <span className="sr-only"> {t("customSets.panel.newTab")}</span>
+        </a>
+        {link !== undefined && afterLink}
       </p>
 
       {sets.length > 0 && (
@@ -124,7 +143,7 @@ export const CustomSetsPanel = ({ room, canEdit }: { room: Room; canEdit: boolea
             <li key={set.summary.id} className="flex items-center gap-4 rounded-md border border-space-400 p-3">
               <input
                 type="checkbox"
-                aria-label={`Play with ${set.summary.name}`}
+                aria-label={t("customSets.panel.playWith", { name: set.summary.name })}
                 checked={set.summary.enabled}
                 disabled={!canEdit}
                 onChange={(e) => setEnabled(set.summary.id, e.target.checked)}
@@ -136,12 +155,24 @@ export const CustomSetsPanel = ({ room, canEdit }: { room: Room; canEdit: boolea
                   {set.summary.withoutImages && <WithoutImagesLabel />}
                 </div>
                 <p className="truncate text-sm opacity-70">
-                  {set.summary.cardCount} cards
-                  {set.summary.author ? ` · by ${set.summary.author}` : ""} · {set.summary.languages.join(", ")}
+                  {[
+                    set.summary.cardCount === 1
+                      ? t("customSets.panel.cardsOne", { count: set.summary.cardCount })
+                      : t("customSets.panel.cardsOther", { count: set.summary.cardCount }),
+                    ...(set.summary.author ? [t("customSets.panel.byAuthor", { author: set.summary.author })] : []),
+                    set.summary.languages.join(", "),
+                  ].join(" · ")}
                 </p>
               </div>
-              <Button label="View" theme="onSpace" disabled={!set.catalogue} onClick={() => setViewing(set)} />
-              {canEdit && <Button label="Remove" theme="onSpace" onClick={() => remove(set.summary.id)} />}
+              <Button
+                label={t("customSets.panel.viewButton")}
+                theme="onSpace"
+                disabled={!set.catalogue}
+                onClick={() => setViewing(set)}
+              />
+              {canEdit && (
+                <Button label={t("customSets.panel.removeButton")} theme="onSpace" onClick={() => remove(set.summary.id)} />
+              )}
             </li>
           ))}
         </ul>
@@ -151,9 +182,13 @@ export const CustomSetsPanel = ({ room, canEdit }: { room: Room; canEdit: boolea
         <div className="mt-4 rounded-md border border-red-400 p-3 text-sm" role="alert">
           <div className="flex items-start justify-between gap-4">
             <p className="font-bold">
-              {rejected.file}: {rejected.error}
+              {t("customSets.panel.rejected", { file: rejected.file, error: translateError(rejected.error) })}
             </p>
-            <button type="button" className="opacity-70 hover:opacity-100" onClick={() => setRejected(null)} aria-label="Dismiss">
+            <button
+              type="button"
+              className="opacity-70 hover:opacity-100"
+              onClick={() => setRejected(null)}
+              aria-label={t("customSets.panel.dismiss")}>
               ✕
             </button>
           </div>
@@ -162,7 +197,7 @@ export const CustomSetsPanel = ({ room, canEdit }: { room: Room; canEdit: boolea
               {rejected.issues.map((issue, i) => (
                 <li key={i}>
                   {issue.cardId && <span className="font-bold">{issue.cardId}</span>}
-                  {issue.path && <span className="opacity-70"> ({issue.path})</span>}: {issue.message}
+                  {issue.path && <span className="opacity-70"> ({issue.path})</span>}: {translateError(issue.message)}
                 </li>
               ))}
             </ul>
@@ -193,6 +228,8 @@ export const MissingCustomSetsDialog = ({
   const dialog = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const descriptionId = useId();
+  // The set names go where {{sets}} is, in bold: the text is cut there.
+  const [beforeSets = "", afterSets = ""] = t("customSets.missingDialog.message", { sets: SETS_MARK }).split(SETS_MARK);
 
   // Focus on open, and back to where it was on close.
   useEffect(() => {
@@ -233,21 +270,19 @@ export const MissingCustomSetsDialog = ({
         </h2>
         <div id={descriptionId} className="flex flex-col gap-3 leading-snug">
           <p>
-            This game uses custom cards, and some of them weren't found:{" "}
+            {beforeSets}
             {sets.map((set, index) => (
               <Fragment key={set.id}>
                 {index > 0 && ", "}
                 <span className="font-bold">{set.name}</span>
               </Fragment>
             ))}
-            . Play without their images?
+            {afterSets}
           </p>
-          <p className="text-sm leading-snug text-taupe-300">
-            To keep their images, cancel, add these sets under Custom cards, then load the game again.
-          </p>
+          <p className="text-sm leading-snug text-taupe-300">{t("customSets.missingDialog.hint")}</p>
         </div>
         <div className="flex flex-wrap justify-end gap-3">
-          <Button label="Play without images" onClick={onPlayWithoutImages} />
+          <Button label={t("customSets.missingDialog.playWithoutImages")} onClick={onPlayWithoutImages} />
           <Button
             label={t("common.cancelButton")}
             onClick={onCancel}
@@ -260,14 +295,22 @@ export const MissingCustomSetsDialog = ({
   );
 };
 
+/** Where the missing sets' names go in the dialog's text, to cut it there. */
+const SETS_MARK = "\u0000";
+
 /** A set added from a saved game (CUSTOM_CARDS_PLAN.md §2.4): its cards are shown as text. */
-const WithoutImagesLabel = () => (
-  <span className="shrink-0 rounded-sm bg-space-500 px-1.5 py-0.5 text-xs whitespace-nowrap">From the save, no images</span>
-);
+const WithoutImagesLabel = () => {
+  const { t } = useLanguageContext();
+  return (
+    <span className="shrink-0 rounded-sm bg-space-500 px-1.5 py-0.5 text-xs whitespace-nowrap">
+      {t("customSets.withoutImages")}
+    </span>
+  );
+};
 
 /** Every card of a custom set, in the viewer's language or English. */
 export const CustomSetCatalogue = ({ set, onClose }: { set: LoadedCustomSet; onClose: () => void }) => {
-  const { ts } = useLanguageContext();
+  const { t, ts } = useLanguageContext();
   const cards = set.catalogue?.cards ?? [];
   return (
     <Popup onPressBackdrop={onClose} className="max-h-[85vh] w-[min(90vw,1100px)] overflow-auto p-6">
@@ -276,7 +319,7 @@ export const CustomSetCatalogue = ({ set, onClose }: { set: LoadedCustomSet; onC
           <h3 className="font-main text-2xl font-bold">{set.summary.name}</h3>
           {set.summary.withoutImages && <WithoutImagesLabel />}
         </div>
-        <Button label="Close" onClick={onClose} />
+        <Button label={t("common.closeButton")} onClick={onClose} />
       </div>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-4">
         {cards.map((card) => (

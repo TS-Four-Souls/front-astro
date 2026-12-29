@@ -3,15 +3,21 @@
  * Apart from utils/customCards.ts, which brings the game's socket: the card maker is a page of its own.
  */
 import { BASE_URL, SERVER_API_KEY } from "astro:env/client";
+import type { SerializedTranslation } from "@/shared/api";
 import {
   customSetPaths,
   type CustomSetSubmitResponse,
 } from "@/shared/customCards";
 
+/** The server's response, or the page's own error when the server can't be reached (said in the page's language). */
+export type CustomSetSubmitResult =
+  | CustomSetSubmitResponse
+  | { status: 503; error: SerializedTranslation; issues?: undefined };
+
 export async function submitCustomSet(
   file: Blob,
   fields: { message: string; email: string },
-): Promise<CustomSetSubmitResponse> {
+): Promise<CustomSetSubmitResult> {
   const body = new FormData();
   body.append("file", file, "set.fscards");
   body.append("message", fields.message);
@@ -26,6 +32,6 @@ export async function submitCustomSet(
     });
     return (await response.json()) as CustomSetSubmitResponse;
   } catch {
-    return { status: 503, error: "The server could not be reached." };
+    return { status: 503, error: { key: "cardMaker.submit.unreachable" } };
   }
 }

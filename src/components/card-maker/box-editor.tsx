@@ -8,6 +8,7 @@
 import { CUSTOM_CARD_LIMITS } from "@/shared/customCards";
 import { cn } from "@/utils/cn";
 import {
+  Fragment,
   useEffect,
   useId,
   useRef,
@@ -17,6 +18,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
+import { useLanguageContext } from "../contexts/language-context";
 import {
   BIG_STEP,
   CORNERS,
@@ -24,11 +26,11 @@ import {
   STEP,
   contains,
   defaultRect,
-  describeRect,
   hitTest,
   moveRect,
   nextUnplaced,
   nudgeRect,
+  percent,
   pointFromClient,
   rectFromPoints,
   resizeRect,
@@ -68,7 +70,7 @@ export interface BoxEditorProps {
   /** One per slot, in the same order; undefined: not placed yet. */
   boxes: readonly (Bounds | undefined)[];
   onChange: (boxes: (Bounds | undefined)[]) => void;
-  /** The same card's boxes in another language, offered as a start ("Copy the boxes of English"), when given. */
+  /** The same card's boxes in another language, offered as a start ("Copy the boxes of English"), when given; `label` is the language's name. */
   copyFrom?: { label: string; boxes: readonly (Bounds | undefined)[] };
 }
 
@@ -143,7 +145,19 @@ const short = (text: string) => (text.length > 80 ? `${text.slice(0, 79)}…` : 
 /** Ends with a period, unless it already ends a sentence. */
 const sentence = (text: string) => (/[.!?…]$/.test(text) ? text : `${text}.`);
 
+/** A translated text with elements in it: each `{{name}}` of the text is `elements[name]`. */
+function withElements<K extends string>(
+  translate: (marks: Record<K, string>) => string,
+  elements: Record<K, ReactNode>,
+): ReactNode[] {
+  const marks = Object.fromEntries(Object.keys(elements).map((name) => [name, `\u0001${name}\u0001`])) as Record<K, string>;
+  return translate(marks)
+    .split("\u0001")
+    .map((part, i) => <Fragment key={i}>{i % 2 === 1 ? (elements[part as K] ?? part) : part}</Fragment>);
+}
+
 export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyFrom }: BoxEditorProps) {
+  const { t } = useLanguageContext();
   const ids = useId();
   const helpId = `${ids}-help`;
   const stage = useRef<HTMLDivElement>(null);
@@ -183,8 +197,24 @@ export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyF
   const placedCount = current.filter((b) => b !== undefined).length;
 
   /** A slot's number among those of its kind, from 1. */
-  const ordinals = slots.map((s, i) => slots.slice(0, i).filter((t) => t.kind === s.kind).length + 1);
-  const name = (i: number) => `${slots[i]!.kind === "region" ? "Region" : "Number"} ${ordinals[i]}`;
+  const ordinals = slots.map((s, i) => slots.slice(0, i).filter((other) => other.kind === s.kind).length + 1);
+  const name = (i: number) =>
+    slots[i]!.kind === "region"
+      ? t("cardMaker.boxEditor.region", { number: ordinals[i]! })
+      : t("cardMaker.boxEditor.number", { number: ordinals[i]! });
+  /** A box's place in words, for screen readers. */
+  const where = (r: Rect) =>
+    t("cardMaker.boxEditor.where", {
+      left: percent(r.x0),
+      top: percent(r.y0),
+      width: percent(r.x1 - r.x0),
+      height: percent(r.y1 - r.y0),
+    });
+  /** "All 3 boxes are placed." */
+  const allPlaced = () =>
+    slots.length === 1
+      ? t("cardMaker.boxEditor.allPlacedOne")
+      : t("cardMaker.boxEditor.allPlacedOther", { count: slots.length });
 
   const firstUnplaced = current.findIndex((b) => b === undefined);
   const chosen = selection?.url === imageUrl ? slots.findIndex((s) => s.key === selection.key) : -1;
@@ -205,9 +235,11 @@ export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyF
     setSaid((s) => (s === message ? `${message}\u00a0` : message));
 
   const selectionMessage = (i: number, after: Boxes) =>
-    `${sentence(`${name(i)} selected${slots[i]!.label ? `: ${short(slots[i]!.label)}` : ""}`)} ${
-      after[i] ? "Placed." : "Not placed: drag on the image, or press an arrow key, to place it."
-    }`;
+    `${
+      slots[i]!.label
+        ? t("cardMaker.boxEditor.selectedText", { box: name(i), text: sentence(short(slots[i]!.label)) })
+        : t("cardMaker.boxEditor.selected", { box: name(i) })
+    } ${after[i] ? t("cardMaker.boxEditor.placedSentence") : t("cardMaker.boxEditor.notPlacedHelp")}`;
 
   /** quiet: from the list, whose button already says it. */
   const select = (i: number, { after = current, before = "", quiet = false } = {}) => {
@@ -233,7 +265,7 @@ export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyF
     lastNudge.current = null;
     setHistory({ scope, past: past.slice(0, -1), future: [...future, current] });
     onChange([...previous]);
-    announce("Undone.");
+    announce(t("cardMaker.boxEditor.undone"));
   };
   const redo = () => {
     const next = future.at(-1);
@@ -241,7 +273,7 @@ export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyF
     lastNudge.current = null;
     setHistory({ scope, past: [...past, current], future: future.slice(0, -1) });
     onChange([...next]);
-    announce("Redone.");
+    announce(t("cardMaker.boxEditor.redone"));
   };
 
   /** A box for a slot from the keyboard: under the previous region for a region, else in the text area. */
@@ -252,25 +284,23 @@ export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyF
     for (let j = i - 1; j >= 0 && !previous; j--) if (slots[j]!.kind === kind) previous = rects[j];
     const box = toBounds(defaultRect(kind, previous));
     commit(withBox(i, box));
-    announce(
-      `${name(i)} placed: ${describeRect(toRect(box))}. Move it with the arrow keys, resize it with Alt and the arrow keys.`,
-    );
+    announce(t("cardMaker.boxEditor.placedWithKeys", { box: name(i), where: where(toRect(box)) }));
   };
 
   const remove = (i: number) => {
     if (!current[i]) {
-      announce(`${name(i)} is not placed.`);
+      announce(t("cardMaker.boxEditor.notPlacedYet", { box: name(i) }));
       return;
     }
     commit(withBox(i, undefined));
-    announce(`${name(i)} removed.`);
+    announce(t("cardMaker.boxEditor.removed", { box: name(i) }));
   };
 
   const clearAll = () => {
     if (placedCount === 0) return;
     const next = current.map(() => undefined);
     commit(next);
-    select(0, { after: next, before: "All boxes removed. " });
+    select(0, { after: next, before: `${t("cardMaker.boxEditor.allRemoved")} ` });
   };
 
   const copyable = copyFrom ? slots.filter((_, i) => copyFrom.boxes[i] !== undefined).length : 0;
@@ -281,10 +311,14 @@ export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyF
       return from ? toBounds(toRect(from)) : b;
     });
     commit(next);
-    const before = `Copied ${copyable} box${copyable === 1 ? "" : "es"} of ${copyFrom.label}. `;
+    const copied =
+      copyable === 1
+        ? t("cardMaker.boxEditor.copiedOne", { count: copyable, language: copyFrom.label })
+        : t("cardMaker.boxEditor.copiedOther", { count: copyable, language: copyFrom.label });
+    const before = `${copied} `;
     const open = next.findIndex((b) => b === undefined);
     if (open >= 0) select(open, { after: next, before });
-    else announce(`${before}All ${slots.length} boxes are placed.`);
+    else announce(`${before}${allPlaced()}`);
   };
 
   const nudge = (i: number, dx: number, dy: number, resize: boolean) => {
@@ -296,11 +330,11 @@ export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyF
     const box = toBounds(nudgeRect(r, dx, dy, resize));
     const old = current[i]!;
     if (box.top === old.top && box.bottom === old.bottom && box.left === old.left && box.right === old.right) {
-      announce(resize ? "It can't be resized further that way." : "At the edge of the image.");
+      announce(resize ? t("cardMaker.boxEditor.cantResize") : t("cardMaker.boxEditor.atEdge"));
       return;
     }
     commit(withBox(i, box), i);
-    announce(`${name(i)}: ${describeRect(toRect(box))}.`);
+    announce(t("cardMaker.boxEditor.boxAt", { box: name(i), where: where(toRect(box)) }));
   };
 
   const cancelGesture = () => {
@@ -313,7 +347,7 @@ export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyF
     } catch {
       // Already released.
     }
-    if (g.kind !== "press") announce("Cancelled.");
+    if (g.kind !== "press") announce(t("cardMaker.boxEditor.cancelled"));
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -414,13 +448,20 @@ export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyF
     const box = toBounds(g.rect);
     const next = withBox(g.index, box);
     commit(next);
-    const done = g.kind === "draw" ? (g.wasPlaced ? "drawn again" : "placed") : g.kind === "move" ? "moved" : "resized";
-    const message = `${name(g.index)} ${done}: ${describeRect(toRect(box))}.`;
+    const said = { box: name(g.index), where: where(toRect(box)) };
+    const message =
+      g.kind === "draw"
+        ? g.wasPlaced
+          ? t("cardMaker.boxEditor.drawnAgain", said)
+          : t("cardMaker.boxEditor.drawn", said)
+        : g.kind === "move"
+          ? t("cardMaker.boxEditor.moved", said)
+          : t("cardMaker.boxEditor.resized", said);
     if (g.kind === "draw" && !g.wasPlaced) {
       // On to the next one, so that they can be drawn in a row.
       const after = nextUnplaced(next, slots.length, g.index);
       if (after >= 0) select(after, { after: next, before: `${message} ` });
-      else announce(`${message} All ${slots.length} boxes are placed.`);
+      else announce(`${message} ${allPlaced()}`);
       return;
     }
     announce(message);
@@ -480,26 +521,29 @@ export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyF
 
   const hasNumbers = slots.some((s) => s.kind === "number");
   const selectedPlaced = selected >= 0 && current[selected] !== undefined;
-  const status = `${placedCount} of ${slots.length} box${slots.length === 1 ? "" : "es"} placed`;
+  const status =
+    slots.length === 1
+      ? t("cardMaker.boxEditor.statusOne", { placed: placedCount, count: slots.length })
+      : t("cardMaker.boxEditor.statusOther", { placed: placedCount, count: slots.length });
 
   return (
     <div className="@container flex flex-col gap-3 text-white" onKeyDown={onKeyDown}>
       <div className="grid gap-4 @2xl:grid-cols-[minmax(0,1fr)_17rem]">
         <div className="flex min-w-0 flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <div role="group" aria-label="Zoom" className="flex overflow-hidden rounded-md">
+            <div role="group" aria-label={t("cardMaker.boxEditor.zoom")} className="flex overflow-hidden rounded-md">
               {ZOOMS.map((z) => (
                 <button
                   key={z}
                   type="button"
                   aria-pressed={zoom === z}
-                  title={z === 1 ? "The whole card" : `Zoom ${z}×`}
+                  title={z === 1 ? t("cardMaker.boxEditor.zoomFitTitle") : t("cardMaker.boxEditor.zoomTitle", { zoom: z })}
                   onClick={() => setZoom(z)}
                   className={cn(
                     "cursor-pointer px-2.5 py-1 text-xs transition-colors",
                     zoom === z ? "bg-taupe-200 text-taupe-900" : "bg-taupe-700 hover:bg-taupe-600",
                   )}>
-                  {z === 1 ? "Fit" : `${z}×`}
+                  {z === 1 ? t("cardMaker.boxEditor.zoomFit") : `${z}×`}
                 </button>
               ))}
             </div>
@@ -508,22 +552,22 @@ export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyF
                 type="button"
                 role="switch"
                 aria-checked={showNumbers}
-                title="Draw each number box as players will see it when its number changes"
+                title={t("cardMaker.boxEditor.numbersPreviewTitle")}
                 onClick={() => setShowNumbers((v) => !v)}
                 className={cn(
                   "flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-0.5 text-xs transition-colors hover:border-taupe-400",
                   showNumbers ? "border-amber-300/70 bg-amber-300/15 text-amber-100" : "border-taupe-600 text-taupe-200",
                 )}>
                 <span className={cn("size-2 rounded-full", showNumbers ? "bg-amber-300" : "bg-taupe-500")} />
-                Numbers as in the game
+                {t("cardMaker.boxEditor.numbersPreview")}
               </button>
             )}
             <div className="ml-auto flex gap-1">
-              <Action small off={past.length === 0} onClick={undo} title="Undo (Ctrl+Z)">
-                Undo
+              <Action small off={past.length === 0} onClick={undo} title={t("cardMaker.boxEditor.undoTitle")}>
+                {t("cardMaker.boxEditor.undo")}
               </Action>
-              <Action small off={future.length === 0} onClick={redo} title="Redo (Ctrl+Shift+Z)">
-                Redo
+              <Action small off={future.length === 0} onClick={redo} title={t("cardMaker.boxEditor.redoTitle")}>
+                {t("cardMaker.boxEditor.redo")}
               </Action>
             </div>
           </div>
@@ -536,7 +580,7 @@ export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyF
                 {slots[selected]!.label}
               </span>
               <span className={cn("shrink-0 text-xs", selectedPlaced ? "text-green-300" : "text-taupe-400")}>
-                {selectedPlaced ? "placed" : "drag on the image to draw it"}
+                {selectedPlaced ? t("cardMaker.boxEditor.placedShort") : t("cardMaker.boxEditor.dragToDraw")}
               </span>
             </p>
           )}
@@ -547,8 +591,14 @@ export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyF
               data-box-keys
               tabIndex={0}
               role="application"
-              aria-label={`Card image. ${status}.${
-                selected >= 0 ? ` Selected: ${name(selected)}, ${selectedPlaced ? "placed" : "not placed"}.` : ""
+              aria-label={`${t("cardMaker.boxEditor.stage", { status })}${
+                selected >= 0
+                  ? ` ${
+                      selectedPlaced
+                        ? t("cardMaker.boxEditor.stageSelectedPlaced", { box: name(selected) })
+                        : t("cardMaker.boxEditor.stageSelectedNotPlaced", { box: name(selected) })
+                    }`
+                  : ""
               }`}
               aria-describedby={helpId}
               onPointerDown={onPointerDown}
@@ -581,7 +631,7 @@ export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyF
                 />
               ) : (
                 <div className="absolute inset-0 flex items-center justify-center bg-taupe-700 p-4 text-center text-sm text-taupe-200">
-                  {imageUrl ? "This image can't be shown." : "No image yet."}
+                  {imageUrl ? t("cardMaker.boxEditor.brokenImage") : t("cardMaker.boxEditor.noImage")}
                 </div>
               )}
 
@@ -637,10 +687,22 @@ export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyF
           </div>
 
           <p id={helpId} className="text-xs leading-5 text-taupe-300">
-            Drag on the image to draw the selected box; drag the box to move it, its handles to resize it; click a box
-            to select it. Keys: <Key>←</Key> <Key>↑</Key> <Key>→</Key> <Key>↓</Key> move it (<Key>Shift</Key>: further),{" "}
-            <Key>Alt</Key>+arrows resize it, <Key>Delete</Key> removes it, <Key>Ctrl</Key>+<Key>Z</Key> undoes,{" "}
-            <Key>Tab</Key> goes through the boxes in the list.
+            {withElements((marks) => t("cardMaker.boxEditor.help", marks), {
+              arrows: (
+                <>
+                  <Key>←</Key> <Key>↑</Key> <Key>→</Key> <Key>↓</Key>
+                </>
+              ),
+              shift: <Key>{t("cardMaker.boxEditor.keys.shift")}</Key>,
+              alt: <Key>{t("cardMaker.boxEditor.keys.alt")}</Key>,
+              delete: <Key>{t("cardMaker.boxEditor.keys.delete")}</Key>,
+              undo: (
+                <>
+                  <Key>{t("cardMaker.boxEditor.keys.ctrl")}</Key>+<Key>Z</Key>
+                </>
+              ),
+              tab: <Key>{t("cardMaker.boxEditor.keys.tab")}</Key>,
+            })}
           </p>
         </div>
 
@@ -656,15 +718,15 @@ export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyF
                   // This button goes away: the focus goes to the image, where the arrow keys move the new box.
                   stage.current?.focus({ preventScroll: true });
                 }}
-                title="Put a box on the image, to move and resize with the keys">
-                Place a box
+                title={t("cardMaker.boxEditor.placeBoxTitle")}>
+                {t("cardMaker.boxEditor.placeBox")}
               </Action>
             )}
             <Action off={!selectedPlaced} onClick={() => remove(selected)}>
-              Remove this box
+              {t("cardMaker.boxEditor.removeBox")}
             </Action>
             <Action off={placedCount === 0} onClick={clearAll}>
-              Clear all
+              {t("cardMaker.boxEditor.clearAll")}
             </Action>
             {copyFrom && (
               <Action
@@ -672,16 +734,18 @@ export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyF
                 onClick={copy}
                 title={
                   copyable === 0
-                    ? `${copyFrom.label} has no boxes yet`
-                    : `Sets the ${copyable} box${copyable === 1 ? "" : "es"} placed on ${copyFrom.label}'s image, to adjust`
+                    ? t("cardMaker.boxEditor.copyNone", { language: copyFrom.label })
+                    : copyable === 1
+                      ? t("cardMaker.boxEditor.copyTitleOne", { count: copyable, language: copyFrom.label })
+                      : t("cardMaker.boxEditor.copyTitleOther", { count: copyable, language: copyFrom.label })
                 }>
-                Copy the boxes of {copyFrom.label}
+                {t("cardMaker.boxEditor.copy", { language: copyFrom.label })}
               </Action>
             )}
           </div>
 
           {slots.length === 0 ? (
-            <p className="text-sm text-taupe-400">This card has no box to place.</p>
+            <p className="text-sm text-taupe-400">{t("cardMaker.boxEditor.noSlots")}</p>
           ) : (
             (["region", "number"] as const).map((kind) => {
               const members = slots.map((s, i) => ({ s, i })).filter((e) => e.s.kind === kind);
@@ -689,7 +753,7 @@ export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyF
               return (
                 <section key={kind} className="flex flex-col gap-1">
                   <h3 className="text-xs text-taupe-300 uppercase">
-                    {kind === "region" ? "Text regions" : "Numbers"}
+                    {kind === "region" ? t("cardMaker.boxEditor.regions") : t("cardMaker.boxEditor.numbers")}
                   </h3>
                   <ol className="flex flex-col gap-1">
                     {members.map(({ s, i }) => {
@@ -701,9 +765,18 @@ export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyF
                             type="button"
                             data-box-keys
                             aria-current={on || undefined}
-                            aria-label={`${sentence(
-                              `${name(i)}${s.value !== undefined ? `, value ${s.value}` : ""}: ${s.label || "no text"}`,
-                            )} ${placed ? "Placed." : "Not placed."}`}
+                            aria-label={`${
+                              s.value !== undefined
+                                ? t("cardMaker.boxEditor.slotValue", {
+                                    box: name(i),
+                                    value: s.value,
+                                    text: sentence(s.label || t("cardMaker.boxEditor.noText")),
+                                  })
+                                : t("cardMaker.boxEditor.slot", {
+                                    box: name(i),
+                                    text: sentence(s.label || t("cardMaker.boxEditor.noText")),
+                                  })
+                            } ${placed ? t("cardMaker.boxEditor.placedSentence") : t("cardMaker.boxEditor.notPlacedSentence")}`}
                             onFocus={() => select(i, { quiet: true })}
                             onClick={() => select(i, { quiet: true })}
                             className={cn(
@@ -712,7 +785,7 @@ export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyF
                             )}>
                             <Badge slot={s} ordinal={ordinals[i]!} />
                             <span className="line-clamp-2 min-w-0 flex-1 break-words" title={s.label}>
-                              {s.label || <span className="text-taupe-400 italic">no text</span>}
+                              {s.label || <span className="text-taupe-400 italic">{t("cardMaker.boxEditor.noText")}</span>}
                             </span>
                             {s.value !== undefined && (
                               <span className="shrink-0 rounded-xs bg-[#ede7e2] px-1 font-alt-stats font-bold text-black">
@@ -720,7 +793,7 @@ export function BoxEditor({ imageUrl, orientation, slots, boxes, onChange, copyF
                               </span>
                             )}
                             <span className={cn("shrink-0 text-xs leading-5", placed ? "text-green-300" : "text-taupe-400")}>
-                              {placed ? "✓" : "not placed"}
+                              {placed ? "✓" : t("cardMaker.boxEditor.notPlacedShort")}
                             </span>
                           </button>
                         </li>

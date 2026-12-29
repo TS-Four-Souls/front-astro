@@ -135,8 +135,8 @@ export const AdminPostLoginPage = ({
     submission: AdminCustomSetSubmission,
   ): Promise<void> {
     const file = await downloadCustomSetSubmission(submission.id);
-    if (typeof file === "string") {
-      toast("error", "Failed to download the set", file);
+    if (!(file instanceof Blob)) {
+      toast("error", "Failed to download the set", translateError(file));
       return;
     }
     const url = window.URL.createObjectURL(file);

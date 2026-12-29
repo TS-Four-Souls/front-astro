@@ -51,6 +51,21 @@ export const StartStep = ({ room }: StartStepProps) => {
     logs: string;
     sets: { id: string; name: string }[];
   } | null>(null);
+  /** A custom set's card count and author, for its toggle's tooltip. */
+  const customSetSummary = ({
+    cardCount: count,
+    author,
+  }: {
+    cardCount: number;
+    author?: string;
+  }) =>
+    author
+      ? count === 1
+        ? t("customSets.setRow.summaryOneByAuthor", { count, author })
+        : t("customSets.setRow.summaryOtherByAuthor", { count, author })
+      : count === 1
+        ? t("customSets.setRow.summaryOne", { count })
+        : t("customSets.setRow.summaryOther", { count });
 
   const isHost = room.players.some((player) => player.isMe && player.isHost);
 
@@ -925,7 +940,7 @@ export const StartStep = ({ room }: StartStepProps) => {
                 }
                 tooltip={{
                   title: set.summary.name,
-                  content: `Custom set: ${set.summary.cardCount} card${set.summary.cardCount === 1 ? "" : "s"}${set.summary.author ? `, by ${set.summary.author}` : ""}. Choose how many of each card go in the decks by clicking a deck.`,
+                  content: `${customSetSummary(set.summary)} ${t("customSets.setRow.howTo")}`,
                   enabled: true,
                 }}
                 onChange={(enabled) =>
@@ -936,7 +951,7 @@ export const StartStep = ({ room }: StartStepProps) => {
                       if (response.status !== 200)
                         toast(
                           "error",
-                          "Custom set",
+                          t("customSets.errorToast.title"),
                           translateError(response.error),
                         );
                     },

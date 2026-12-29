@@ -6,6 +6,7 @@
  * holds each image (Blob and size) by `imageKey(cardId, lang)`. A save writes only the images that changed.
  */
 import {
+  CustomSetArchiveError,
   imageExtension,
   readCustomSetArchive,
   writeCustomSetArchive,
@@ -14,22 +15,25 @@ import {
 import {
   CUSTOM_SET_FILE_EXTENSION,
   validateCustomSetManifest,
-  type CustomSetIssue,
   type CustomSetManifest,
 } from "@/shared/customCards";
+import type { SerializedTranslation } from "@/shared/api";
 import {
   IMAGE_MIME,
-  LANGUAGE_NAMES,
   imageFileSizeProblem,
   imageKey,
   imageSizeProblem,
   isAnimatedImage,
   isDraft,
+  languageImageProblem,
+  messageKey,
   orderedLanguages,
   orientationOf,
+  tr,
   validateDraft,
   type Draft,
   type DraftImage,
+  type DraftIssue,
 } from "./cardMaker";
 
 const DB_NAME = "fos-card-maker";
@@ -38,8 +42,15 @@ const DRAFTS = "drafts";
 const IMAGES = "images";
 const CURRENT = "current";
 
+/** The storage failed: `reason` is shown to the author, translated (ours) or as the browser said it. */
+export class DraftStorageError extends Error {
+  constructor(readonly reason: string | SerializedTranslation) {
+    super(typeof reason === "string" ? reason : reason.key);
+  }
+}
+
 /** IndexedDB can't be used: none in this browser, or the site's storage is blocked (some private modes). */
-export class DraftStorageUnavailable extends Error {}
+export class DraftStorageUnavailable extends DraftStorageError {}
 
 let database: Promise<IDBDatabase> | null = null;
 
@@ -47,7 +58,7 @@ function openDatabase(): Promise<IDBDatabase> {
   database ??= new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === "undefined")
       return reject(
-        new DraftStorageUnavailable("This browser has no IndexedDB."),
+        new DraftStorageUnavailable(tr("cardMaker.storage.noIndexedDb")),
       );
     let request: IDBOpenDBRequest;
     try {
@@ -72,15 +83,11 @@ function openDatabase(): Promise<IDBDatabase> {
     request.onerror = () =>
       reject(
         new DraftStorageUnavailable(
-          request.error?.message ?? "IndexedDB can't be opened.",
+          request.error?.message ?? tr("cardMaker.storage.cantOpen"),
         ),
       );
     request.onblocked = () =>
-      reject(
-        new DraftStorageUnavailable(
-          "The card maker's storage is in use by an older page: close the other tabs.",
-        ),
-      );
+      reject(new DraftStorageUnavailable(tr("cardMaker.storage.blocked")));
   }).catch((error: unknown) => {
     database = null;
     throw error;
@@ -99,7 +106,10 @@ const done = (transaction: IDBTransaction) =>
     transaction.oncomplete = () => resolve();
     transaction.onerror = () => reject(transaction.error);
     transaction.onabort = () =>
-      reject(transaction.error ?? new Error("The save was cancelled."));
+      reject(
+        transaction.error ??
+          new DraftStorageError(tr("cardMaker.storage.saveCancelled")),
+      );
   });
 
 /** The image Blobs as they are in the database: a save writes only the others. */
@@ -204,10 +214,12 @@ export async function measureImage(
 }
 
 /** What is wrong with an image's bytes: its real format, its size, an animation. */
-export function imageBytesProblem(bytes: Uint8Array): string | undefined {
+export function imageBytesProblem(
+  bytes: Uint8Array,
+): SerializedTranslation | undefined {
   if (imageExtension(bytes) === undefined)
-    return "Only PNG, JPEG and WebP images are accepted.";
-  if (isAnimatedImage(bytes)) return "Animated images are not accepted.";
+    return tr("cardMaker.images.badFormat");
+  if (isAnimatedImage(bytes)) return tr("cardMaker.images.animated");
   return imageFileSizeProblem(bytes.byteLength);
 }
 
@@ -219,7 +231,8 @@ export async function checkImageFile(
   file: Blob,
   orientation: "portrait" | "landscape",
 ): Promise<
-  { success: true; image: DraftImage } | { success: false; error: string }
+  | { success: true; image: DraftImage }
+  | { success: false; error: SerializedTranslation }
 > {
   const tooBig = imageFileSizeProblem(file.size);
   if (tooBig) return { success: false, error: tooBig };
@@ -228,7 +241,7 @@ export async function checkImageFile(
   if (problem) return { success: false, error: problem };
   const size = await measureImage(file);
   if (size === undefined)
-    return { success: false, error: "Not a readable image." };
+    return { success: false, error: tr("cardMaker.images.unreadable") };
   const shape = imageSizeProblem(size.width, size.height, orientation);
   if (shape) return { success: false, error: shape };
   // Its type is its real format, whatever the file was called.
@@ -253,7 +266,7 @@ export async function archiveImageToDraft(
 
 export type DraftArchiveResult =
   | { success: true; file: File; manifest: CustomSetManifest }
-  | { success: false; issues: CustomSetIssue[] };
+  | { success: false; issues: DraftIssue[] };
 
 /**
  * The `.fscards` file of the draft, or every problem that stops it: the server's checks on the manifest, an image or a
@@ -264,7 +277,7 @@ export async function draftToArchive(
   draft: Draft,
 ): Promise<DraftArchiveResult> {
   const { manifest, issues } = validateDraft(draft);
-  const problems: CustomSetIssue[] = issues.map(
+  const problems: DraftIssue[] = issues.map(
     ({ cardId, path, message }) => ({
       ...(cardId === undefined ? {} : { cardId }),
       path,
@@ -280,13 +293,20 @@ export async function draftToArchive(
       const problem =
         imageBytesProblem(bytes) ??
         imageSizeProblem(image.width, image.height, orientationOf(card));
-      const message = `${LANGUAGE_NAMES[lang]} image: ${problem}`;
+      if (!problem) {
+        images.push({ cardId: card.id, lang, bytes });
+        continue;
+      }
+      // Said once: validateDraft may have said it already.
+      const message = languageImageProblem(lang, problem);
       if (
-        problem &&
-        !problems.some((p) => p.cardId === card.id && p.message === message)
+        !problems.some(
+          (p) =>
+            p.cardId === card.id &&
+            messageKey(p.message) === messageKey(message),
+        )
       )
         problems.push({ cardId: card.id, path: `images.${lang}`, message });
-      if (!problem) images.push({ cardId: card.id, lang, bytes });
     }
   if (problems.length > 0) return { success: false, issues: problems };
 
@@ -301,7 +321,12 @@ export async function draftToArchive(
       issues: [
         {
           path: "archive",
-          message: error instanceof Error ? error.message : String(error),
+          message:
+            error instanceof CustomSetArchiveError
+              ? error.issue
+              : error instanceof Error
+                ? error.message
+                : String(error),
         },
       ],
     };

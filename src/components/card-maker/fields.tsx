@@ -1,6 +1,13 @@
 /** The card maker's form fields: a label on each, its hint and its problems tied to it (aria-describedby). */
+import type { SerializedTranslation } from "@/shared/api";
 import { cn } from "@/utils/cn";
 import { useId, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useLanguageContext } from "../contexts/language-context";
+
+/** A problem's message: the card maker's own (a translation), or the shared checks' and the server's. */
+export interface IssueMessage {
+  message: string | SerializedTranslation;
+}
 
 export const inputClass = (invalid: boolean) =>
   cn(
@@ -27,30 +34,36 @@ export const SmallButton = ({
 export const describedBy = (...ids: (string | false | undefined)[]) =>
   ids.filter(Boolean).join(" ") || undefined;
 
-/** Problems, under the field they are about. */
+/** Problems, under the field they are about: each message once. */
 export const IssueList = ({
   id,
   issues,
   className,
 }: {
   id?: string;
-  issues: readonly { message: string }[];
+  issues: readonly IssueMessage[];
   className?: string;
-}) =>
-  issues.length === 0 ? null : (
+}) => {
+  const { translateError } = useLanguageContext();
+  if (issues.length === 0) return null;
+  const messages = new Set(
+    issues.map((issue) => translateError(issue.message)),
+  );
+  return (
     <ul
       id={id}
       className={cn("flex flex-col gap-0.5 text-sm text-red-300", className)}>
-      {[...new Set(issues.map((issue) => issue.message))].map((message) => (
+      {[...messages].map((message) => (
         <li key={message}>{message}</li>
       ))}
     </ul>
   );
+};
 
 interface FieldProps {
   label: string;
   hint?: ReactNode;
-  issues?: readonly { message: string }[];
+  issues?: readonly IssueMessage[];
   className?: string;
 }
 

@@ -2,6 +2,8 @@
  * What a card's abilities and tags read as (CUSTOM_CARDS_PLAN.md §4.5): the effect editor's logic, without React, so
  * that the effect editor page, the card maker and its checks (utils/cardMaker.ts) read abilities the same way.
  */
+import type { SerializedTranslation } from "@/shared/api";
+import type { TranslationKeys } from "translations";
 import {
   validateCard,
   type AbilityNode,
@@ -22,50 +24,36 @@ export type Tag = "trinket" | "ambush" | "guppy" | "eternal" | "indomitable";
 export type SetTag = Exclude<Tag, "ambush">;
 export type TagValues = Partial<Record<SetTag, boolean>>;
 
+/** A tag; its name and what it does are translations: effectEditor.tags.<tag>.label and .about. */
 export interface TagInfo {
   tag: Tag;
-  label: string;
   kinds: EditorKind[];
-  about: string;
 }
 
 /** The tags of a custom card (customCards.ts), on the kinds of card that have them. */
 export const TAGS: readonly TagInfo[] = [
-  {
-    tag: "trinket",
-    label: "Trinket",
-    kinds: ["loot"],
-    about:
-      "Played, it stays in play as an item: its abilities are lasting abilities or triggers.",
-  },
-  {
-    tag: "ambush",
-    label: "Ambush",
-    kinds: ["loot"],
-    about:
-      "Played, it goes into a monster slot not being attacked as a monster, which the active player must attack. The card also needs HP, attack and evasion, and its rewards.",
-  },
-  {
-    tag: "guppy",
-    label: "Guppy",
-    kinds: ["item", "loot"],
-    about:
-      "Counts for the Soul of Guppy (2 guppy items; a guppy character counts) and for the effects that look for a guppy item.",
-  },
-  {
-    tag: "eternal",
-    label: "Eternal",
-    kinds: ["item", "loot", "monster", "event"],
-    about:
-      "Effects about non-eternal items (destroy, steal, swap, reroll…) can't pick it. A loot card is eternal as a trinket or once it becomes an item, an event once it becomes an item, a monster once it becomes an item when it dies. A character's starting item is eternal by its type.",
-  },
-  {
-    tag: "indomitable",
-    label: "Indomitable",
-    kinds: ["monster"],
-    about: "Never covers a monster: it goes into a new monster slot.",
-  },
+  { tag: "trinket", kinds: ["loot"] },
+  { tag: "ambush", kinds: ["loot"] },
+  { tag: "guppy", kinds: ["item", "loot"] },
+  { tag: "eternal", kinds: ["item", "loot", "monster", "event"] },
+  { tag: "indomitable", kinds: ["monster"] },
 ];
+
+/** Why a tag can't be set with the others: a sentence that names it. */
+export type BlockedReason = `effectEditor.tags.${"trinket" | "ambush"}.blocked`;
+
+/** A rule of the tags (customCards.ts) the card breaks. */
+export type TagRule =
+  | "eternalLoot"
+  | "guppyLoot"
+  | "eternalEvent"
+  | "eternalMonster";
+
+/** An issue about the card, with where it is: validateCard's, and the tags' rules. */
+export interface EditorIssue {
+  path: CatalogueIssue["path"];
+  message: string | SerializedTranslation;
+}
 
 /** "Ambush" is written as an ability of its own, as on official cards: the tag adds it or takes it away. */
 export const AMBUSH = "Ambush";
@@ -79,7 +67,7 @@ const BECOMES_ITEM = /\bbecomes an item\b/i;
 
 const MAX_CACHED = 4000;
 const readings = new Map<string, AbilityReading>();
-const hints = new Map<string, string | undefined>();
+const hints = new Map<string, ReturnType<typeof stopHint>>();
 
 function cached<T>(cache: Map<string, T>, key: string, make: () => T): T {
   if (cache.has(key)) return cache.get(key) as T;
@@ -133,11 +121,11 @@ export interface AbilitiesAnalysis {
   /** Each block as written on cards, where it reads: its first reading's text ("Ambush" as official cards write it). */
   wordings: (string | undefined)[];
   /** Why a text stops being read, where it does: what it needs first, or what could go on there. */
-  hints: (string | undefined)[];
+  hints: ReturnType<typeof stopHint>[];
   ambush: boolean;
   on: (tag: Tag) => boolean;
   /** Why a tag can't be set with the others. */
-  blocked: (tag: Tag) => string | undefined;
+  blocked: (tag: Tag) => BlockedReason | undefined;
   /** Can't be set now: still focusable, so that its reason can be reached. */
   stuck: (tag: Tag) => boolean;
   written: WrittenAbility[];
@@ -147,9 +135,9 @@ export interface AbilitiesAnalysis {
   /** The abilities as written on cards (the card wording where they read, as typed otherwise). */
   effectOutcome: string[];
   /** The tags' rules (customCards.ts), as the server checks them. */
-  tagIssues: string[];
+  tagIssues: SerializedTranslation[];
   /** validateCard across the abilities, then the tag issues. Paths start with the index in `written`. */
-  cardIssues: CatalogueIssue[];
+  cardIssues: EditorIssue[];
   /** A monster with "While you control this soul". */
   soul: boolean;
   fields: AbilityFields;
@@ -195,11 +183,11 @@ export function analyzeAbilities(
     read.some((r) => isAmbush(r.readings[0]?.tree));
   const on = (tag: Tag) =>
     tag === "ambush" ? ambush : offers(tag) && tags[tag] === true;
-  const blocked = (tag: Tag): string | undefined =>
+  const blocked = (tag: Tag): BlockedReason | undefined =>
     tag === "ambush" && trinket
-      ? "a trinket stays in play, so it can't also go into a monster slot."
+      ? "effectEditor.tags.ambush.blocked"
       : tag === "trinket" && ambush
-        ? "an ambush card goes into a monster slot, so it can't also stay in play."
+        ? "effectEditor.tags.trinket.blocked"
         : undefined;
   const stuck = (tag: Tag) => blocked(tag) !== undefined && !on(tag);
 
@@ -215,23 +203,28 @@ export function analyzeAbilities(
     : [];
   const effectOutcome = written.map((a) => wordings[a.index] ?? a.text.trim());
   const becomesItem = effectOutcome.some((t) => BECOMES_ITEM.test(t));
-  const tagIssues = [
+  const tagRules: TagRule[] = [
     on("eternal") && kind === "loot" && !trinket && !becomesItem
-      ? 'A loot card can be eternal only as a trinket, or if it becomes an item ("This becomes an item with …").'
+      ? "eternalLoot"
       : undefined,
     on("guppy") && kind === "loot" && !trinket && !becomesItem
-      ? "Guppy counts the items a player has in play: a loot card can be a guppy item only as a trinket, or if it becomes an item."
+      ? "guppyLoot"
       : undefined,
     on("eternal") && kind === "event" && !becomesItem
-      ? 'An event can be eternal only if it becomes an item ("When this enters play, it becomes an item. …" or "This becomes an item with …").'
+      ? "eternalEvent"
       : undefined,
     on("eternal") && kind === "monster" && !becomesItem
-      ? 'A monster can be eternal only if it becomes an item ("When this dies, it becomes an item with …"): eternal is about that item.'
+      ? "eternalMonster"
       : undefined,
-  ].filter((m): m is string => m !== undefined);
-  const cardIssues = [
+  ].filter((rule): rule is TagRule => rule !== undefined);
+  const tagIssues = tagRules.map(
+    (rule): SerializedTranslation => ({
+      key: `effectEditor.tagRules.${rule}` satisfies TranslationKeys,
+    }),
+  );
+  const cardIssues: EditorIssue[] = [
     ...(valid && trees.length > 0 ? validateCard(trees, cardKind) : []),
-    ...tagIssues.map((message): CatalogueIssue => ({ path: [], message })),
+    ...tagIssues.map((message): EditorIssue => ({ path: [], message })),
   ];
   const soul = kind === "monster" && trees.some((t) => t.kind === "soul");
   const fields: AbilityFields = {
@@ -265,6 +258,3 @@ export function analyzeAbilities(
     fields,
   };
 }
-
-/** A block's name, on its label and in the messages about it: by its place among all the blocks. */
-export const abilityName = (index: number) => `Ability ${index + 1}`;

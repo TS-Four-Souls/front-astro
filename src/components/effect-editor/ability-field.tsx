@@ -1,3 +1,4 @@
+import { useLanguageContext } from "@/components/contexts/language-context";
 import type { CardKind } from "@/shared/effectCatalogue";
 import { suggest, type Suggestion } from "@/shared/effectEditor";
 import { cn } from "@/utils/cn";
@@ -18,13 +19,43 @@ const MENU_WIDTH = 448;
 /** How long the count of suggestions waits to be read out: once typing pauses, not at each key. */
 const SAY_AFTER = 600;
 
-const ROLE: Record<Suggestion["role"], string> = {
-  effect: "effect",
-  static: "lasting",
-  trigger: "trigger",
-  cost: "cost",
-  logic: "logic",
-};
+/** The effects' categories (the catalogue's leaves), named by effectEditor.field.categories. */
+const CATEGORIES = [
+  "coins",
+  "combat",
+  "counters",
+  "damage",
+  "dice",
+  "items",
+  "loot",
+  "other",
+  "players",
+  "souls",
+  "stack",
+] as const;
+const isCategory = (detail: string): detail is (typeof CATEGORIES)[number] =>
+  (CATEGORIES as readonly string[]).includes(detail);
+
+/** What the catalogue's numbers count, named by effectEditor.field.units. */
+const UNITS = [
+  "atk",
+  "cards",
+  "coins",
+  "counters",
+  "damage",
+  "dc",
+  "dice",
+  "hp",
+  "items",
+  "level",
+  "loot",
+  "number",
+  "souls",
+  "times",
+  "treasure",
+] as const;
+const isUnit = (what: string): what is (typeof UNITS)[number] =>
+  (UNITS as readonly string[]).includes(what);
 
 /** At the end of the text or of a line: where suggestions open as one types. */
 const atLineEnd = (text: string, position: number) =>
@@ -83,6 +114,7 @@ export const AbilityField = ({
   id,
   describedBy,
 }: AbilityFieldProps) => {
+  const { t, translateError } = useLanguageContext();
   const area = useRef<HTMLTextAreaElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const listId = useId();
@@ -182,10 +214,12 @@ export const AbilityField = ({
       () =>
         setSaid(
           many === 0
-            ? "No suggestions: nothing in the catalogue goes on from here."
+            ? t("effectEditor.field.said.none")
             : total > many
-              ? `${total} suggestions, the first ${many} listed`
-              : `${many} suggestion${many === 1 ? "" : "s"}`,
+              ? t("effectEditor.field.said.firstListed", { total, count: many })
+              : many === 1
+                ? t("effectEditor.field.said.one", { count: many })
+                : t("effectEditor.field.said.other", { count: many }),
         ),
       SAY_AFTER,
     );
@@ -322,6 +356,25 @@ export const AbilityField = ({
       e.preventDefault();
   };
 
+  /** What the chosen suggestion's numbers are, and how many official abilities have it. */
+  const about = (s: Suggestion) => {
+    const numbers = (s.slots ?? []).map(([min, max, what]) => {
+      const unit = isUnit(what) ? t(`effectEditor.field.units.${what}`) : what;
+      return min === max
+        ? t("effectEditor.field.slot", { min, unit })
+        : t("effectEditor.field.slotRange", { min, max, unit });
+    });
+    const official =
+      s.official <= 0
+        ? t("effectEditor.field.officialNone")
+        : s.official === 1
+          ? t("effectEditor.field.officialOne", { count: s.official })
+          : t("effectEditor.field.officialOther", { count: s.official });
+    return numbers.length > 0
+      ? `${t("effectEditor.field.numbers", { numbers: numbers.join(", ") })} ${official}`
+      : official;
+  };
+
   // Red where the text stops being the catalogue's, amber while it is only unfinished.
   const wrong = invalidFrom !== undefined && text.slice(invalidFrom).trim() !== "";
   const unfinished = invalidFrom !== undefined && text.trim() !== "";
@@ -335,8 +388,10 @@ export const AbilityField = ({
         rows={1}
         autoFocus={autoFocus}
         spellCheck={false}
-        placeholder="Type an ability, or press Ctrl+Space or Alt+↓"
-        aria-label={id === undefined ? "Ability" : undefined}
+        placeholder={t("effectEditor.field.placeholder")}
+        aria-label={
+          id === undefined ? t("effectEditor.field.ability") : undefined
+        }
         aria-describedby={describedBy}
         aria-invalid={wrong || undefined}
         // A textarea keeps its textbox role: no aria-expanded on it (the ▾ button has it), a popup it may have.
@@ -390,10 +445,10 @@ export const AbilityField = ({
         type="button"
         // Out of the Tab order, as in the ARIA combobox pattern: the keys open the list from the text.
         tabIndex={-1}
-        aria-label="Suggestions"
+        aria-label={t("effectEditor.field.suggestions")}
         aria-expanded={shown}
         aria-controls={listed ? listId : undefined}
-        title="Show what can come next (Ctrl+Space or Alt+↓)"
+        title={t("effectEditor.field.suggestionsTitle")}
         // The focus stays in the text, with its caret.
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => (visible ? setOpen(false) : openHere())}
@@ -409,10 +464,13 @@ export const AbilityField = ({
           style={{ top: place.top, left: place.left, width: place.width }}>
           {suggestions.length === 0 ? (
             <p className="px-3 py-2 text-taupe-300">
-              Nothing in the catalogue goes on from here.
+              {t("effectEditor.field.nothing")}
             </p>
           ) : (
-            <div id={listId} role="listbox" aria-label="Suggestions">
+            <div
+              id={listId}
+              role="listbox"
+              aria-label={t("effectEditor.field.suggestions")}>
               {suggestions.map((s, i) => (
                 <div key={`${s.from}|${s.role}|${s.label}`}>
                   {i === firstMisfit && (
@@ -420,7 +478,7 @@ export const AbilityField = ({
                     <p
                       aria-hidden="true"
                       className="border-t border-taupe-500 px-3 pt-2 pb-1 text-xs text-taupe-300 uppercase">
-                      Doesn't fit here
+                      {t("effectEditor.field.doesNotFit")}
                     </p>
                   )}
                   <div
@@ -458,14 +516,20 @@ export const AbilityField = ({
                         />
                       </span>
                       <span className="shrink-0 text-xs text-taupe-300">
-                        {s.role === "effect" || s.role === "logic"
-                          ? s.detail
-                          : ROLE[s.role]}
+                        {s.role === "effect"
+                          ? typeof s.detail === "string" && isCategory(s.detail)
+                            ? t(`effectEditor.field.categories.${s.detail}`)
+                            : translateError(s.detail)
+                          : s.role === "logic"
+                            ? translateError(s.detail)
+                            : t(`effectEditor.field.roles.${s.role}`)}
                         {s.official > 0 && ` · ${s.official}×`}
                       </span>
                     </div>
                     {s.issue && i === active && (
-                      <p className="mt-0.5 text-xs text-red-300">{s.issue}</p>
+                      <p className="mt-0.5 text-xs text-red-300">
+                        {translateError(s.issue)}
+                      </p>
                     )}
                   </div>
                 </div>
@@ -476,12 +540,7 @@ export const AbilityField = ({
             <p
               id={aboutId}
               className="sticky bottom-0 border-t border-taupe-500 bg-taupe-800 px-3 py-1.5 text-xs text-taupe-200">
-              {chosen.slots && chosen.slots.length > 0
-                ? `Numbers: ${chosen.slots.map(([min, max, what]) => (min === max ? `${min} ${what}` : `${min} to ${max} ${what}`)).join(", ")}. `
-                : ""}
-              {chosen.official > 0
-                ? `In ${chosen.official} official abilit${chosen.official === 1 ? "y" : "ies"}.`
-                : "No official card has it."}
+              {about(chosen)}
             </p>
           )}
         </div>
@@ -507,6 +566,7 @@ const Written = ({
   suggestion: Suggestion;
   typed: [number, number];
 }) => {
+  const { t } = useLanguageContext();
   const isTyped = (k: number) => k >= from && k < to;
   const { insert, numbers } = suggestion;
   const parts: React.ReactNode[] = [];
@@ -536,7 +596,7 @@ const Written = ({
       piece === "\n" ? (
         <span key={i} className="text-taupe-400">
           <span aria-hidden="true">↵</span>
-          <span className="sr-only"> new line </span>
+          <span className="sr-only"> {t("effectEditor.field.newLine")} </span>
         </span>
       ) : (
         <span key={i} className={isTyped(i) ? "font-bold" : undefined}>

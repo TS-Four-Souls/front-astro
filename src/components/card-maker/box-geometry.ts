@@ -189,8 +189,3 @@ const toRectRounded = (r: Rect) => toRect(toBounds(r));
 
 /** "12.5%" */
 export const percent = (v: number) => `${Math.round(v * 1000) / 10}%`;
-
-/** A box's place in words, for screen readers. */
-export function describeRect(r: Rect): string {
-  return `${percent(r.x0)} from the left, ${percent(r.y0)} from the top, ${percent(r.x1 - r.x0)} wide, ${percent(r.y1 - r.y0)} high`;
-}

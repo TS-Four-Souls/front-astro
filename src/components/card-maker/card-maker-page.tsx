@@ -2,8 +2,10 @@
  * The card maker (CUSTOM_CARDS_PLAN.md §5): a custom set built in the browser, card by card, then exported as a
  * `.fscards` file, or uploaded from a room's lobby (it reads the same draft). The draft is saved in IndexedDB after each
  * change (cardMakerDraft.ts), and checked as the server checks uploads (cardMaker.ts).
- * The page is in English for now (M8).
+ * The page is in the player's language (the game's own setting, kept in the browser), its texts under en.json's
+ * `cardMaker` keys; a new set starts in that language.
  */
+import type { SerializedTranslation } from "@/shared/api";
 import {
   CUSTOM_CARD_LIMITS,
   CUSTOM_SET_FILE_EXTENSION,
@@ -25,10 +27,12 @@ import {
   manifestToDraft,
   newCard,
   newDraft,
+  problemCount,
   randomSetId,
   orderedLanguages,
   removeLanguage,
   setMainLanguage,
+  tr,
   typeLabel,
   updateCard,
   validateDraft,
@@ -37,6 +41,7 @@ import {
   type DraftIssue,
 } from "@/utils/cardMaker";
 import {
+  DraftStorageError,
   archiveImageToDraft,
   clearDraft,
   draftToArchive,
@@ -53,6 +58,10 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import {
+  LanguageProvider,
+  useLanguageContext,
+} from "../contexts/language-context";
 import { CardForm } from "./card-form";
 import { ConfirmDialog, IssuesDialog } from "./dialog";
 import {
@@ -73,22 +82,45 @@ const SET_FIELDS = ["id", "name", "author", "languages"];
 type Storage = "loading" | "ready" | "unavailable";
 type Saving = "saved" | "pending" | "saving" | "failed";
 
-const errorText = (error: unknown) =>
-  error instanceof Error ? error.message : String(error);
+/** A storage error as shown: ours are translations, the browser's are its own words. */
+const errorText = (error: unknown): string | SerializedTranslation =>
+  error instanceof DraftStorageError
+    ? error.reason
+    : error instanceof Error
+      ? error.message
+      : String(error);
 const hasContent = (draft: Draft) =>
   draft.cards.length > 0 || draft.name.trim() !== "";
+/** How the dialogs name a set: its name, or its id while it has none. */
+const setTitle = (draft: Draft) => draft.name.trim() || draft.id;
 
+/** The page, with the language its texts are in (the effect editor's too). */
+export const CardMakerPage = () => (
+  <LanguageProvider>
+    <CardMaker />
+  </LanguageProvider>
+);
 
-export const CardMakerPage = () => {
+const CardMaker = () => {
+  const { t, ts, translateError, language } = useLanguageContext();
+  /** A new set starts in the page's language (all the page's languages are custom sets' languages). */
+  const pageLanguage: CustomLanguage = (
+    LANGUAGES as readonly string[]
+  ).includes(language)
+    ? (language as CustomLanguage)
+    : "en";
   const ids = useId();
   const [draft, setDraft] = useState<Draft | null>(null);
   const [storage, setStorage] = useState<Storage>("loading");
   const [saving, setSaving] = useState<Saving>("saved");
-  const [saveError, setSaveError] = useState("");
+  const [saveError, setSaveError] = useState<string | SerializedTranslation>(
+    "",
+  );
   const [selected, setSelected] = useState<string | null>(null);
   const [issues, setIssues] = useState<DraftIssue[] | null>(null);
   const [dialog, setDialog] = useState<ReactNode>(null);
-  const [status, setStatus] = useState("");
+  /** What the page just did (opened a file, exported the set…), translated when shown. */
+  const [status, setStatus] = useState<SerializedTranslation | null>(null);
   const [newType, setNewType] = useState<CustomCardType>("loot");
   const lastSaved = useRef<Draft | null>(null);
   const latest = useRef<Draft | null>(null);
@@ -104,7 +136,7 @@ export const CardMakerPage = () => {
       (saved) => {
         if (cancelled) return;
         lastSaved.current = saved;
-        const opened = saved ?? newDraft();
+        const opened = saved ?? newDraft(pageLanguage);
         setDraft(opened);
         setSelected(opened.cards[0]?.uid ?? null);
         setStorage("ready");
@@ -112,7 +144,7 @@ export const CardMakerPage = () => {
       (error: unknown) => {
         if (cancelled) return;
         console.warn("[Card maker] No storage:", error);
-        setDraft(newDraft());
+        setDraft(newDraft(pageLanguage));
         setStorage("unavailable");
       },
     );
@@ -217,10 +249,8 @@ export const CardMakerPage = () => {
     return (
       <div className="min-h-screen bg-taupe-800 text-white">
         <main className="mx-auto max-w-3xl px-4 py-8">
-          <h1 className="font-main text-4xl">Card maker</h1>
-          <p className="mt-4 text-taupe-200">
-            Opening the set saved in this browser…
-          </p>
+          <h1 className="font-main text-4xl">{t("cardMaker.page.title")}</h1>
+          <p className="mt-4 text-taupe-200">{t("cardMaker.page.loading")}</p>
         </main>
       </div>
     );
@@ -245,8 +275,10 @@ export const CardMakerPage = () => {
   const askDelete = (target: DraftCard) =>
     setDialog(
       <ConfirmDialog
-        title={`Delete "${draftCardName(target, draft)}"?`}
-        confirmLabel="Delete"
+        title={t("cardMaker.deleteCard.title", {
+          name: draftCardName(target, draft),
+        })}
+        confirmLabel={t("cardMaker.deleteCard.confirm")}
         onCancel={close}
         onConfirm={() => {
           close();
@@ -255,9 +287,7 @@ export const CardMakerPage = () => {
           changeDraft((d) => deleteCard(d, target.uid));
           select(neighbour?.uid ?? null);
         }}>
-        <p>
-          The card, its images and its boxes are deleted. This can't be undone.
-        </p>
+        <p>{t("cardMaker.deleteCard.body")}</p>
       </ConfirmDialog>,
     );
 
@@ -272,21 +302,22 @@ export const CardMakerPage = () => {
       close();
       if (storage === "ready") void clearDraft().catch(() => {});
       lastSaved.current = null;
-      setDraft(newDraft());
+      setDraft(newDraft(pageLanguage));
       select(null);
-      setStatus("");
+      setStatus(null);
     };
     if (!hasContent(draft)) return start();
+    const count = draft.cards.length;
     setDialog(
       <ConfirmDialog
-        title="Start a new set?"
-        confirmLabel="Start a new set"
+        title={t("cardMaker.newSet.title")}
+        confirmLabel={t("cardMaker.newSet.confirm")}
         onCancel={close}
         onConfirm={start}>
         <p>
-          "{draft.name.trim() || draft.id}" and its {draft.cards.length} card
-          {draft.cards.length === 1 ? "" : "s"} are deleted from this browser.
-          Export it first to keep it.
+          {count === 1
+            ? t("cardMaker.newSet.bodyOne", { name: setTitle(draft), count })
+            : t("cardMaker.newSet.bodyOther", { name: setTitle(draft), count })}
         </p>
       </ConfirmDialog>,
     );
@@ -296,19 +327,17 @@ export const CardMakerPage = () => {
     if (on) return changeDraft((d) => addLanguage(d, lang));
     if (!languageHasData(draft, lang))
       return changeDraft((d) => removeLanguage(d, lang));
+    const name = LANGUAGE_NAMES[lang];
     setDialog(
       <ConfirmDialog
-        title={`Remove ${LANGUAGE_NAMES[lang]}?`}
-        confirmLabel={`Remove ${LANGUAGE_NAMES[lang]}`}
+        title={t("cardMaker.removeLanguage.title", { language: name })}
+        confirmLabel={t("cardMaker.removeLanguage.confirm", { language: name })}
         onCancel={close}
         onConfirm={() => {
           close();
           changeDraft((d) => removeLanguage(d, lang));
         }}>
-        <p>
-          Every card's {LANGUAGE_NAMES[lang]} name, quote, image and boxes are
-          deleted. This can't be undone.
-        </p>
+        <p>{t("cardMaker.removeLanguage.body", { language: name })}</p>
       </ConfirmDialog>,
     );
   };
@@ -317,18 +346,18 @@ export const CardMakerPage = () => {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    setStatus(`Opening ${file.name}…`);
+    setStatus(tr("cardMaker.openFile.opening", { file: file.name }));
     const read = readCustomSetArchiveForEditing(
       new Uint8Array(await file.arrayBuffer()),
     );
     if (!read.success) {
-      setStatus("");
+      setStatus(null);
       setDialog(
         <IssuesDialog
-          title="This file can't be opened"
+          title={t("cardMaker.openFile.failedTitle")}
           issues={read.issues}
           onClose={close}>
-          <p>{file.name} is not a custom set the card maker can open:</p>
+          <p>{t("cardMaker.openFile.failedBody", { file: file.name })}</p>
         </IssuesDialog>,
       );
       return;
@@ -340,23 +369,20 @@ export const CardMakerPage = () => {
         ...(await archiveImageToDraft(image.bytes)),
       })),
     );
-    setStatus("");
+    setStatus(null);
     const open = () => {
       const { draft: next, notes } = manifestToDraft(read.manifest, opened);
       setDraft(next);
       select(next.cards[0]?.uid ?? null);
       const found = [...read.issues, ...notes];
-      setStatus(`${file.name} is open.`);
+      setStatus(tr("cardMaker.openFile.opened", { file: file.name }));
       setDialog(
         found.length === 0 ? null : (
           <IssuesDialog
-            title={`${file.name} is open`}
+            title={t("cardMaker.openFile.openedTitle", { file: file.name })}
             issues={found}
             onClose={close}>
-            <p>
-              The file had these problems. What is still to fix is listed under
-              Problems, and next to each field.
-            </p>
+            <p>{t("cardMaker.openFile.openedBody")}</p>
           </IssuesDialog>
         ),
       );
@@ -364,20 +390,21 @@ export const CardMakerPage = () => {
     // The draft as it is now, after reading the file.
     const current = latest.current;
     if (current === null || !hasContent(current)) return open();
+    const count = current.cards.length;
+    const replaced = { file: file.name, name: setTitle(current), count };
     setDialog(
       <ConfirmDialog
-        title="Replace the current set?"
-        confirmLabel="Open the file"
+        title={t("cardMaker.openFile.replaceTitle")}
+        confirmLabel={t("cardMaker.openFile.replaceConfirm")}
         onCancel={close}
         onConfirm={() => {
           close();
           open();
         }}>
         <p>
-          Opening {file.name} replaces "{current.name.trim() || current.id}" and
-          its {current.cards.length} card
-          {current.cards.length === 1 ? "" : "s"} in this browser. Export it
-          first to keep it.
+          {count === 1
+            ? t("cardMaker.openFile.replaceBodyOne", replaced)
+            : t("cardMaker.openFile.replaceBodyOther", replaced)}
         </p>
       </ConfirmDialog>,
     );
@@ -385,16 +412,16 @@ export const CardMakerPage = () => {
 
   async function onExport() {
     if (draft === null) return;
-    setStatus("Exporting…");
+    setStatus(tr("cardMaker.export.exporting"));
     const result = await draftToArchive(draft);
     if (!result.success) {
-      setStatus("");
+      setStatus(null);
       setDialog(
         <IssuesDialog
-          title="Not exported yet"
+          title={t("cardMaker.export.failedTitle")}
           issues={result.issues}
           onClose={close}>
-          <p>The set is exported once it has no problem left:</p>
+          <p>{t("cardMaker.export.failedBody")}</p>
         </IssuesDialog>,
       );
       return;
@@ -408,23 +435,26 @@ export const CardMakerPage = () => {
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
     setStatus(
-      `${result.file.name} is downloaded (${(result.file.size / 1024 / 1024).toFixed(1)} MB). Add it in a room's lobby, under Custom cards.`,
+      tr("cardMaker.export.done", {
+        file: result.file.name,
+        size: (result.file.size / 1024 / 1024).toFixed(1),
+      }),
     );
   }
 
   /** Sends the set to the game's team (§10): exported first, as it would be downloaded. */
   async function onSubmit() {
     if (draft === null) return;
-    setStatus("Checking the set…");
+    setStatus(tr("cardMaker.submit.checking"));
     const result = await draftToArchive(draft);
-    setStatus("");
+    setStatus(null);
     if (!result.success) {
       setDialog(
         <IssuesDialog
-          title="Not ready to send"
+          title={t("cardMaker.submit.failedTitle")}
           issues={result.issues}
           onClose={close}>
-          <p>The set can be sent once it has no problem left:</p>
+          <p>{t("cardMaker.submit.failedBody")}</p>
         </IssuesDialog>,
       );
       return;
@@ -438,54 +468,58 @@ export const CardMakerPage = () => {
         onSent={() => {
           close();
           setStatus(
-            `"${result.manifest.name}" is sent: thank you! The game's team will look at it.`,
+            tr("cardMaker.submit.sent", { name: result.manifest.name }),
           );
         }}
       />,
     );
   }
 
-  const savedText =
+  /** Whether the set is saved: nothing said while the storage opens. */
+  const saveState =
     storage === "loading"
-      ? ""
-      : storage === "unavailable"
-        ? "Not saved"
+      ? undefined
+      : storage === "unavailable" || saving === "failed"
+        ? "notSaved"
         : saving === "saved"
-          ? "Saved"
-          : saving === "failed"
-            ? "Not saved"
-            : "Saving…";
+          ? "saved"
+          : "saving";
+  const problemsFirst =
+    total === 1
+      ? t("cardMaker.toolbar.problemsFirstOne", { count: total })
+      : t("cardMaker.toolbar.problemsFirstOther", { count: total });
 
   return (
     <div className="min-h-screen bg-taupe-800 text-white">
       <main className="mx-auto flex max-w-7xl flex-col gap-6 px-4 py-8">
         <header className="flex flex-col gap-3">
           <div className="flex flex-wrap items-baseline gap-x-4 gap-y-2">
-            <h1 className="font-main text-4xl">Card maker</h1>
+            <h1 className="font-main text-4xl">{t("cardMaker.page.title")}</h1>
             <span
               className={cn(
                 "text-sm",
-                savedText === "Saved"
+                saveState === "saved"
                   ? "text-green-300"
-                  : savedText === "Not saved"
+                  : saveState === "notSaved"
                     ? "text-red-300"
                     : "text-taupe-300",
               )}>
-              {savedText}
+              {saveState && t(`cardMaker.page.${saveState}`)}
             </span>
           </div>
           <p className="max-w-3xl text-taupe-200">
-            Make a custom set: add cards, write their abilities with what the
-            game knows how to run, add a finished image of each card and place
-            its boxes. The set is saved in this browser as you go. Export it as
-            a {CUSTOM_SET_FILE_EXTENSION} file, or upload it from a room's lobby
-            with "Upload the card maker's set". Proud of it? Send it to the
-            game's team, to have it added to the game.
+            {t("cardMaker.page.intro", {
+              extension: CUSTOM_SET_FILE_EXTENSION,
+            })}
           </p>
           <div className="flex flex-wrap gap-2">
-            <SmallButton onClick={askNewSet}>New set</SmallButton>
+            <SmallButton onClick={askNewSet}>
+              {t("cardMaker.toolbar.newSet")}
+            </SmallButton>
             <SmallButton onClick={() => fileInput.current?.click()}>
-              Open a {CUSTOM_SET_FILE_EXTENSION} file
+              {t("cardMaker.toolbar.open", {
+                extension: CUSTOM_SET_FILE_EXTENSION,
+              })}
             </SmallButton>
             <input
               ref={fileInput}
@@ -499,37 +533,33 @@ export const CardMakerPage = () => {
             <SmallButton
               onClick={onExport}
               className="bg-amber-300/20 text-amber-100 hover:bg-amber-300/30">
-              Export {CUSTOM_SET_FILE_EXTENSION}
-              {total > 0 && (
-                <span className="sr-only">: {total} problems to fix first</span>
-              )}
+              {t("cardMaker.toolbar.export", {
+                extension: CUSTOM_SET_FILE_EXTENSION,
+              })}
+              {total > 0 && <span className="sr-only">{problemsFirst}</span>}
             </SmallButton>
             <SmallButton onClick={onSubmit}>
-              Send to the game
-              {total > 0 && (
-                <span className="sr-only">: {total} problems to fix first</span>
-              )}
+              {t("cardMaker.toolbar.submit")}
+              {total > 0 && <span className="sr-only">{problemsFirst}</span>}
             </SmallButton>
           </div>
           <p role="status" className="text-sm text-taupe-200 empty:hidden">
-            {status}
+            {status && ts(status)}
           </p>
           {storage === "unavailable" && (
             <p
               role="alert"
               className="rounded-md border border-red-400/70 p-3 text-sm text-red-100">
-              Autosave is off: this browser doesn't let the page store data (a
-              private window, or site data blocked). The set is lost when the
-              page closes, unless you export it; the lobby can't upload it
-              either.
+              {t("cardMaker.page.noStorage")}
             </p>
           )}
           {storage === "ready" && saving === "failed" && (
             <p
               role="alert"
               className="rounded-md border border-red-400/70 p-3 text-sm text-red-100">
-              The last changes couldn't be saved ({saveError}). The browser may
-              be out of room: export the set to keep it.
+              {t("cardMaker.page.saveFailed", {
+                error: translateError(saveError),
+              })}
             </p>
           )}
         </header>
@@ -548,11 +578,14 @@ export const CardMakerPage = () => {
             <h2
               id={`${ids}-cards`}
               className="text-sm text-taupe-300 uppercase">
-              Cards ({draft.cards.length}/{CUSTOM_CARD_LIMITS.cardsPerSet})
+              {t("cardMaker.cards.heading", {
+                count: draft.cards.length,
+                max: CUSTOM_CARD_LIMITS.cardsPerSet,
+              })}
             </h2>
             {draft.cards.length === 0 ? (
               <p className="text-sm text-taupe-300">
-                No card yet: add one below.
+                {t("cardMaker.cards.empty")}
               </p>
             ) : (
               <ul className="flex max-h-[60vh] flex-col gap-1 overflow-auto">
@@ -572,9 +605,11 @@ export const CardMakerPage = () => {
                             : "hover:bg-taupe-700",
                         )}>
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate">{draftCardName(c, draft)}</span>
+                          <span className="block truncate">
+                            {draftCardName(c, draft)}
+                          </span>
                           <span className="block truncate text-xs text-taupe-300">
-                            {typeLabel(c)}
+                            {translateError(typeLabel(c))}
                           </span>
                         </span>
                         <span
@@ -584,11 +619,11 @@ export const CardMakerPage = () => {
                               ? "bg-red-900/80 text-red-100"
                               : "bg-green-900/60 text-green-200",
                           )}>
-                          {count > 0 ? count : "✓"}
+                          <span aria-hidden="true">
+                            {count > 0 ? count : "✓"}
+                          </span>
                           <span className="sr-only">
-                            {count === 0
-                              ? ": no problem"
-                              : ` problem${count === 1 ? "" : "s"}`}
+                            {ts(problemCount(count))}
                           </span>
                         </span>
                       </button>
@@ -599,11 +634,11 @@ export const CardMakerPage = () => {
             )}
             <div className="flex items-end gap-2">
               <SelectField
-                label="New card's type"
+                label={t("cardMaker.cards.newType")}
                 value={newType}
-                options={CARD_TYPES.map((t) => ({
-                  value: t.type,
-                  label: t.label,
+                options={CARD_TYPES.map((type) => ({
+                  value: type.type,
+                  label: ts(type.label),
                 }))}
                 onChange={setNewType}
                 className="flex-1"
@@ -612,7 +647,7 @@ export const CardMakerPage = () => {
                 onClick={addCard}
                 disabled={draft.cards.length >= CUSTOM_CARD_LIMITS.cardsPerSet}
                 className="mb-0.5">
-                Add a card
+                {t("cardMaker.cards.add")}
               </SmallButton>
             </div>
           </nav>
@@ -633,8 +668,8 @@ export const CardMakerPage = () => {
             ) : (
               <p className="text-taupe-300">
                 {draft.cards.length === 0
-                  ? 'Add a card to start: choose its type, then "Add a card".'
-                  : "Choose a card in the list."}
+                  ? t("cardMaker.cards.startHint")
+                  : t("cardMaker.cards.chooseHint")}
               </p>
             )}
           </div>
@@ -664,6 +699,7 @@ const SetFields = ({
   onChange: (update: (d: Draft) => Draft) => void;
   onToggleLanguage: (lang: CustomLanguage, on: boolean) => void;
 }) => {
+  const { t, ts } = useLanguageContext();
   const ids = useId();
   const languageIssues = issuesAt(issues, "languages");
   const others = issues.filter(
@@ -673,27 +709,29 @@ const SetFields = ({
       ),
   );
   return (
-    <FieldGroup legend="Set" className="rounded-lg bg-taupe-900/40 p-4">
+    <FieldGroup
+      legend={t("cardMaker.set.legend")}
+      className="rounded-lg bg-taupe-900/40 p-4">
       <div className="grid gap-4 md:grid-cols-3">
         <TextField
-          label="Set name"
+          label={t("cardMaker.set.name")}
           value={draft.name}
           issues={issuesAt(issues, "name")}
           onChange={(name) => onChange((d) => ({ ...d, name }))}
         />
         <TextField
-          label="Author"
+          label={t("cardMaker.set.author")}
           value={draft.author}
-          hint="Optional."
+          hint={t("cardMaker.common.optional")}
           issues={issuesAt(issues, "author")}
           onChange={(author) => onChange((d) => ({ ...d, author }))}
         />
         <div className="flex items-end gap-2">
           <TextField
-            label="Set id"
+            label={t("cardMaker.set.id")}
             value={draft.id}
             className="flex-1"
-            hint="Random. Keep it from one version of the set to the next: saved games look for the set by it."
+            hint={t("cardMaker.set.idHint")}
             issues={issuesAt(issues, "id")}
             onChange={(id) =>
               onChange((d) => ({ ...d, id: id.trim().toLowerCase() }))
@@ -702,7 +740,7 @@ const SetFields = ({
           <SmallButton
             onClick={() => onChange((d) => ({ ...d, id: randomSetId() }))}
             className="mb-6 shrink-0">
-            New id
+            {t("cardMaker.set.newId")}
           </SmallButton>
         </div>
       </div>
@@ -712,7 +750,7 @@ const SetFields = ({
         aria-describedby={`${ids}-languages-hint`}
         className="flex flex-col gap-1.5">
         <span id={`${ids}-languages`} className="text-xs text-taupe-300">
-          Languages
+          {t("cardMaker.set.languages")}
         </span>
         <div className="flex flex-wrap gap-4">
           {LANGUAGES.map((lang) => {
@@ -733,28 +771,25 @@ const SetFields = ({
                   onChange={(e) => onToggleLanguage(lang, e.target.checked)}
                   className="size-4 accent-amber-400"
                 />
-                {LANGUAGE_NAMES[lang]}
+                {ts(LANGUAGE_NAMES[lang])}
               </label>
             );
           })}
         </div>
         <SelectField
-          label="Main language"
+          label={t("cardMaker.set.mainLanguage")}
           className="max-w-60"
           value={mainLanguage(draft)}
           options={orderedLanguages(draft.languages).map((lang) => ({
             value: lang,
-            label: LANGUAGE_NAMES[lang],
+            label: ts(LANGUAGE_NAMES[lang]),
           }))}
           onChange={(lang) =>
             onChange((d) => setMainLanguage(d, lang as CustomLanguage))
           }
         />
         <p id={`${ids}-languages-hint`} className="text-xs text-taupe-400">
-          Players whose language the set lacks see its cards in its main
-          language. Each language needs, for every card, its name (and quote),
-          its own image and its boxes. Abilities are written with the effect
-          editor, whatever the languages.
+          {t("cardMaker.set.languagesHint")}
         </p>
         <IssueList issues={languageIssues} />
       </div>
@@ -763,53 +798,82 @@ const SetFields = ({
   );
 };
 
-/** Where in the card a problem is, in words. */
-function fieldName(path: string): string {
+/** Where in the card a problem is, in words: a translation, or the manifest's own field name; undefined for none. */
+function fieldName(path: string): SerializedTranslation | string | undefined {
   const [head, second, third] = path.split(".");
-  const lang = (second && LANGUAGE_NAMES[second as CustomLanguage]) || second;
+  const language: SerializedTranslation | string =
+    (second && LANGUAGE_NAMES[second as CustomLanguage]) || (second ?? "");
   switch (head) {
     case "i18n":
-      return third === "quote" ? `Quote (${lang})` : `Name (${lang})`;
+      return third === "quote"
+        ? tr("cardMaker.fields.quoteIn", { language })
+        : tr("cardMaker.fields.nameIn", { language });
     case "images":
-      return `${lang} image`;
+      return tr("cardMaker.fields.imageIn", { language });
     case "boxes":
-      return `Boxes (${lang})`;
+      return tr("cardMaker.fields.boxesIn", { language });
     case "numberBoxes":
-      return `Number boxes (${lang})`;
+      return tr("cardMaker.fields.numberBoxesIn", { language });
     case "effectOutcome":
-      return "Abilities";
+      return tr("cardMaker.fields.abilities");
     case "stats":
       return second === "healthPoints"
-        ? "Health"
+        ? tr("cardMaker.fields.health")
         : second === "attackPoints"
-          ? "Attack"
+          ? tr("cardMaker.fields.attack")
           : second === "evasionPoints"
-            ? "Evasion"
-            : "Stats";
+            ? tr("cardMaker.fields.evasion")
+            : tr("cardMaker.fields.stats");
     case "rewards":
-      return "Rewards";
+      return tr("cardMaker.fields.rewards");
     case "eternalCard":
-      return "Starting item";
+      return tr("cardMaker.fields.startingItem");
     case "minimumPlayers":
-      return "Minimum players";
+      return tr("cardMaker.fields.minimumPlayers");
     case "count":
-      return "Copies";
+      return tr("cardMaker.fields.copies");
     case "trinket":
     case "guppy":
     case "eternal":
     case "indomitable":
-      return "Tags";
+      return tr("cardMaker.fields.tags");
     case "id":
-      return "Id";
+      return tr("cardMaker.fields.id");
     case "name":
-      return "Set name";
+      return tr("cardMaker.set.name");
+    case "author":
+      return tr("cardMaker.set.author");
+    case "languages":
+      return tr("cardMaker.set.languages");
+    case "type":
+      return tr("cardMaker.card.type");
+    case "subtype":
+      return tr("cardMaker.card.subtype");
     case "":
     case undefined:
-      return "";
+      return undefined;
     default:
       return head.charAt(0).toUpperCase() + head.slice(1);
   }
 }
+
+/** A problem in the list of problems: where it is, then what it is. */
+const ProblemItem = ({ issue }: { issue: DraftIssue }) => {
+  const { t, translateError } = useLanguageContext();
+  const field = fieldName(issue.path);
+  return (
+    <li>
+      {field !== undefined && (
+        <span className="text-taupe-300">
+          {t("cardMaker.problems.fieldLabel", {
+            field: translateError(field),
+          })}{" "}
+        </span>
+      )}
+      {translateError(issue.message)}
+    </li>
+  );
+};
 
 /** Every problem, by card: what the export waits for. */
 const Problems = ({
@@ -821,6 +885,7 @@ const Problems = ({
   issues: readonly DraftIssue[] | null;
   onSelect: (uid: string) => void;
 }) => {
+  const { t } = useLanguageContext();
   const ids = useId();
   const list = issues ?? [];
   const setLevel = list.filter((issue) => issue.cardId === undefined);
@@ -835,30 +900,20 @@ const Problems = ({
       aria-labelledby={`${ids}-title`}
       className="flex flex-col gap-3 rounded-lg bg-taupe-900/40 p-4">
       <h2 id={`${ids}-title`} className="text-sm text-taupe-300 uppercase">
-        Problems {issues === null ? "" : `(${list.length})`}
+        {issues === null
+          ? t("cardMaker.problems.title")
+          : t("cardMaker.problems.titleCount", { count: list.length })}
       </h2>
-      <p className="text-sm text-taupe-300">
-        The export waits until there are none. These are the server's own
-        checks. When the set is uploaded, the server also runs every card in a
-        test game, which the browser can't do: a card can still be refused then,
-        and its message says which ability and why.
-      </p>
+      <p className="text-sm text-taupe-300">{t("cardMaker.problems.intro")}</p>
       {issues !== null && list.length === 0 && (
-        <p className="text-green-300">No problem: the set can be exported.</p>
+        <p className="text-green-300">{t("cardMaker.problems.none")}</p>
       )}
       {setLevel.length > 0 && (
         <div>
-          <p className="font-bold">The set</p>
+          <p className="font-bold">{t("cardMaker.problems.theSet")}</p>
           <ul className="list-disc pl-5 text-sm text-red-200">
             {setLevel.map((issue, i) => (
-              <li key={i}>
-                {fieldName(issue.path) && (
-                  <span className="text-taupe-300">
-                    {fieldName(issue.path)}:{" "}
-                  </span>
-                )}
-                {issue.message}
-              </li>
+              <ProblemItem key={i} issue={issue} />
             ))}
           </ul>
         </div>
@@ -870,18 +925,11 @@ const Problems = ({
             onClick={() => onSelect(card.uid)}
             className="cursor-pointer font-bold text-amber-100 underline decoration-amber-300/50 hover:text-amber-50">
             {draftCardName(card, draft)}
-            <span className="sr-only">: open the card</span>
+            <span className="sr-only">{t("cardMaker.problems.openCard")}</span>
           </button>
           <ul className="list-disc pl-5 text-sm text-red-200">
             {own.map((issue, i) => (
-              <li key={i}>
-                {fieldName(issue.path) && (
-                  <span className="text-taupe-300">
-                    {fieldName(issue.path)}:{" "}
-                  </span>
-                )}
-                {issue.message}
-              </li>
+              <ProblemItem key={i} issue={issue} />
             ))}
           </ul>
         </div>

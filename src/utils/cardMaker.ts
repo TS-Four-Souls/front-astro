@@ -9,12 +9,12 @@
  * - its problems (`validateDraft`): the server's checks on that manifest, and what the manifest can't say (a missing
  *   image, a box not placed yet, an ability the catalogue doesn't read);
  * - a set read from a `.fscards` file, turned back into a draft (`manifestToDraft`).
- * Storage and the archive are in cardMakerDraft.ts.
+ * What these functions say to the author (labels, problems) is a SerializedTranslation of en.json's `cardMaker` keys:
+ * the components translate it into the page's language. Storage and the archive are in cardMakerDraft.ts.
  */
 import type { Bounds, BoxSlot } from "@/components/card-maker/box-editor";
 import {
   analyzeAbilities,
-  abilityName,
   type AbilitiesAnalysis,
   type EditorKind,
   type SetTag,
@@ -29,81 +29,140 @@ import {
   customLanguageSchema,
   customSetIdSchema,
   validateCustomSetManifest,
+  zodIssueMessage,
   type CustomCardType,
   type CustomLanguage,
   type CustomSetIssue,
 } from "@/shared/customCards";
 import { findEffectTextNumbers } from "@/shared/effectTextNumbers";
+import type { SerializedTranslation } from "@/shared/api";
+import type { TranslationFunctionArgs, TranslationKeys } from "translations";
 
 const L = CUSTOM_CARD_LIMITS;
+
+/** A text for the author, translated by the components (`ts`): its key and interpolations are checked against en.json. */
+export function tr<T extends TranslationKeys>(
+  ...args: TranslationFunctionArgs<T>
+): SerializedTranslation {
+  return args[1] === undefined
+    ? { key: args[0] }
+    : {
+        key: args[0],
+        interpolates: args[1] as SerializedTranslation["interpolates"],
+      };
+}
+
+/** A message as text to compare: a plain string, or a translation (its key and interpolations). */
+export const messageKey = (message: string | SerializedTranslation) =>
+  typeof message === "string" ? message : JSON.stringify(message);
+
+/** "no problem", "1 problem", "3 problems". */
+export const problemCount = (count: number) =>
+  count === 0
+    ? tr("cardMaker.problemCount.none")
+    : count === 1
+      ? tr("cardMaker.problemCount.one", { count })
+      : tr("cardMaker.problemCount.other", { count });
 
 /* Names */
 
 export const LANGUAGES: readonly CustomLanguage[] =
   customLanguageSchema.options;
-export const LANGUAGE_NAMES: Record<CustomLanguage, string> = {
-  en: "English",
-  fr: "French",
-  es: "Spanish",
-  pt: "Portuguese",
+export const LANGUAGE_NAMES: Record<CustomLanguage, SerializedTranslation> = {
+  en: tr("cardMaker.languages.en"),
+  fr: tr("cardMaker.languages.fr"),
+  es: tr("cardMaker.languages.es"),
+  pt: tr("cardMaker.languages.pt"),
 };
 
 export const CARD_TYPES: readonly {
   type: CustomCardType;
-  label: string;
-  about: string;
+  label: SerializedTranslation;
+  about: SerializedTranslation;
 }[] = [
-  { type: "loot", label: "Loot", about: "played from the hand" },
-  { type: "treasure", label: "Treasure", about: "an item from the shop" },
+  {
+    type: "loot",
+    label: tr("cardMaker.cardTypes.loot.label"),
+    about: tr("cardMaker.cardTypes.loot.about"),
+  },
+  {
+    type: "treasure",
+    label: tr("cardMaker.cardTypes.treasure.label"),
+    about: tr("cardMaker.cardTypes.treasure.about"),
+  },
   {
     type: "monster",
-    label: "Monster deck",
-    about: "a monster, a boss, an event or a curse",
+    label: tr("cardMaker.cardTypes.monster.label"),
+    about: tr("cardMaker.cardTypes.monster.about"),
   },
   {
     type: "character",
-    label: "Character",
-    about: "a character players choose, with its starting item",
+    label: tr("cardMaker.cardTypes.character.label"),
+    about: tr("cardMaker.cardTypes.character.about"),
   },
   {
     type: "eternal",
-    label: "Starting item",
-    about: "an eternal item a character starts with",
+    label: tr("cardMaker.cardTypes.eternal.label"),
+    about: tr("cardMaker.cardTypes.eternal.about"),
   },
-  { type: "room", label: "Room", about: "in a room slot (a landscape card)" },
+  {
+    type: "room",
+    label: tr("cardMaker.cardTypes.room.label"),
+    about: tr("cardMaker.cardTypes.room.about"),
+  },
 ];
 
+export interface SubtypeOption {
+  value: string;
+  label: SerializedTranslation;
+}
+
 export const SUBTYPES: Partial<
-  Record<CustomCardType, readonly { value: string; label: string }[]>
+  Record<CustomCardType, readonly SubtypeOption[]>
 > = {
   treasure: [
-    { value: "atreasure", label: "Active" },
-    { value: "ptreasure", label: "Passive" },
-    { value: "paidtreasure", label: "Paid" },
-    { value: "otreasure", label: "One-use" },
-    { value: "streasure", label: "Soul" },
+    { value: "atreasure", label: tr("cardMaker.subtypes.atreasure") },
+    { value: "ptreasure", label: tr("cardMaker.subtypes.ptreasure") },
+    { value: "paidtreasure", label: tr("cardMaker.subtypes.paidtreasure") },
+    { value: "otreasure", label: tr("cardMaker.subtypes.otreasure") },
+    { value: "streasure", label: tr("cardMaker.subtypes.streasure") },
   ],
   monster: [
-    { value: "bmonster", label: "Basic monster" },
-    { value: "cmonster", label: "Cursed monster" },
-    { value: "hmonster", label: "Holy monster" },
-    { value: "boss", label: "Boss" },
-    { value: "epic", label: "Epic boss" },
-    { value: "gevent", label: "Good event" },
-    { value: "bevent", label: "Bad event" },
-    { value: "curse", label: "Curse" },
+    { value: "bmonster", label: tr("cardMaker.subtypes.bmonster") },
+    { value: "cmonster", label: tr("cardMaker.subtypes.cmonster") },
+    { value: "hmonster", label: tr("cardMaker.subtypes.hmonster") },
+    { value: "boss", label: tr("cardMaker.subtypes.boss") },
+    { value: "epic", label: tr("cardMaker.subtypes.epic") },
+    { value: "gevent", label: tr("cardMaker.subtypes.gevent") },
+    { value: "bevent", label: tr("cardMaker.subtypes.bevent") },
+    { value: "curse", label: tr("cardMaker.subtypes.curse") },
   ],
+};
+
+/** A treasure's type with its subtype: "Treasure (active)". */
+const TREASURE_LABELS: Record<string, SerializedTranslation> = {
+  atreasure: tr("cardMaker.typeLabels.atreasure"),
+  ptreasure: tr("cardMaker.typeLabels.ptreasure"),
+  paidtreasure: tr("cardMaker.typeLabels.paidtreasure"),
+  otreasure: tr("cardMaker.typeLabels.otreasure"),
+  streasure: tr("cardMaker.typeLabels.streasure"),
 };
 
 const ATTACKABLE = ["bmonster", "cmonster", "hmonster", "boss", "epic"];
 const EVENTS = ["gevent", "bevent"];
 
-export function typeLabel(card: Pick<DraftCard, "type" | "subtype">): string {
-  const sub = SUBTYPES[card.type]?.find((s) => s.value === card.subtype)?.label;
+export function typeLabel(
+  card: Pick<DraftCard, "type" | "subtype">,
+): SerializedTranslation | string {
+  const typeName = CARD_TYPES.find((t) => t.type === card.type)?.label;
   if (card.type === "treasure")
-    return sub ? `Treasure (${sub.toLowerCase()})` : "Treasure";
-  if (card.type === "monster") return sub ?? "Monster";
-  return CARD_TYPES.find((t) => t.type === card.type)?.label ?? card.type;
+    return TREASURE_LABELS[card.subtype] ?? typeName ?? card.type;
+  if (card.type === "monster")
+    return (
+      SUBTYPES.monster?.find((s) => s.value === card.subtype)?.label ??
+      tr("cardMaker.typeLabels.monster")
+    );
+  return typeName ?? card.type;
 }
 
 /* The draft */
@@ -150,7 +209,7 @@ export interface DraftCard {
   /** Stable while the card is edited, whatever its id. */
   uid: string;
   id: string;
-  /** The id follows the English name until it is edited. */
+  /** The id follows the name in the set's main language until it is edited. */
   idFromName: boolean;
   type: CustomCardType;
   /** "" for a type without subtypes. */
@@ -258,11 +317,14 @@ export function cardIdProblem(
   id: string,
   cards: readonly DraftCard[],
   uid: string,
-): string | undefined {
+): string | SerializedTranslation | undefined {
   const parsed = customCardIdSchema.safeParse(id);
-  if (!parsed.success) return parsed.error.issues[0]?.message;
+  if (!parsed.success) {
+    const first = parsed.error.issues[0];
+    return first && zodIssueMessage(first.message);
+  }
   if (cards.some((c) => c.uid !== uid && c.id === id))
-    return `Another card already has the id "${id}".`;
+    return tr("cardMaker.issues.idTaken", { id });
   return undefined;
 }
 
@@ -374,13 +436,13 @@ const sameLine = (line: string, text: string) =>
 const AMBUSH_LINE = /^\s*ambush\s*\.?\s*$/i;
 
 export interface CardFieldSet {
-  subtypes?: readonly { value: string; label: string }[];
+  subtypes?: readonly SubtypeOption[];
   /** "character": HP and attack; "monster": HP, attack and evasion. */
   stats: "none" | "character" | "monster";
   rewards: boolean;
   eternalCard: boolean;
   /** Why the card has stats, when it isn't by its type. */
-  statsWhy?: string;
+  statsWhy?: SerializedTranslation;
 }
 
 /** The fields a card has, by its type and abilities (customCards.ts): only these are shown and written. */
@@ -406,7 +468,10 @@ export function cardFieldSet(
             stats: "monster",
             rewards: true,
             eternalCard: false,
-            statsWhy: `"This ${what} can be attacked.": it is attacked as a monster is.`,
+            // The ability is quoted as the game writes it: never translated.
+            statsWhy: tr("cardMaker.stats.whyAttackable", {
+              ability: `This ${what} can be attacked.`,
+            }),
           }
         : { subtypes, stats: "none", rewards: false, eternalCard: false };
     }
@@ -416,7 +481,7 @@ export function cardFieldSet(
             stats: "monster",
             rewards: true,
             eternalCard: false,
-            statsWhy: '"Ambush": those of the monster it becomes.',
+            statsWhy: tr("cardMaker.stats.whyAmbush", { ability: "Ambush" }),
           }
         : { stats: "none", rewards: false, eternalCard: false };
     case "monster":
@@ -428,15 +493,20 @@ export function cardFieldSet(
 
 /* Abilities and boxes */
 
+/** A slot of the box editor, its label not translated yet: a region's is its ability text, a number's a translation. */
+export type LayoutSlot = Omit<BoxSlot, "label"> & {
+  label: string | SerializedTranslation;
+};
+
 export interface CardLayout {
-  /** The text regions the author places a box for, in order: the engine's region number, and what it is for. */
+  /** The text regions the author places a box for, in order: the engine's region number, and what it is for (ability text). */
   regions: { region: number; label: string }[];
   /** The engine's count of regions: the manifest has that many boxes, skipped region numbers included. */
   regionCount: number;
   /** Every number in the abilities, in reading order. */
-  numbers: { value: number; label: string }[];
+  numbers: { value: number; label: SerializedTranslation }[];
   /** What the box editor places: the regions, then the numbers. */
-  slots: BoxSlot[];
+  slots: LayoutSlot[];
   /** The abilities can't be cut into regions (a line break the engine doesn't read). */
   error?: string;
 }
@@ -476,19 +546,22 @@ export function cardLayout(effectOutcome: readonly string[]): CardLayout {
     const before = oneLine(n.textThroughNumber);
     return {
       value: n.value,
-      label: `"${n.sourceText}" in "${before.length > 40 ? `…${before.slice(-40)}` : before}"`,
+      label: tr("cardMaker.boxEditor.numberLabel", {
+        number: n.sourceText,
+        text: before.length > 40 ? `…${before.slice(-40)}` : before,
+      }),
     };
   });
-  const slots: BoxSlot[] = [
+  const slots: LayoutSlot[] = [
     ...regions.map(
-      (r, i): BoxSlot => ({
+      (r, i): LayoutSlot => ({
         key: `region-${i}`,
         kind: "region",
         label: r.label,
       }),
     ),
     ...numbers.map(
-      (n, i): BoxSlot => ({
+      (n, i): LayoutSlot => ({
         key: `number-${i}`,
         kind: "number",
         label: n.label,
@@ -697,14 +770,14 @@ export function cardToManifest(
         ];
       }),
     ),
-    count: card.count,
+    // Copies are for the cards of a deck: a character is offered once, its starting item comes with it.
+    count: card.type === "character" || card.type === "eternal" ? undefined : card.count,
     minimumPlayers: card.minimumPlayers,
     eternalCard: fields.eternalCard ? card.eternalCard : undefined,
     ...tags,
   });
 }
 
-/** The set's languages, English first, each once. */
 /** The set's languages: its main one first (shown when a player's language is missing), then the others in order. */
 export function orderedLanguages(
   languages: readonly string[],
@@ -766,22 +839,47 @@ export function imageSizeProblem(
   width: number,
   height: number,
   orientation: "portrait" | "landscape",
-): string | undefined {
-  if (!width || !height) return "Not a readable image.";
+): SerializedTranslation | undefined {
+  if (!width || !height) return tr("cardMaker.images.unreadable");
   if (width < L.image.minWidth || width > L.image.maxWidth)
-    return `The image is ${width} px wide: it must be between ${L.image.minWidth} and ${L.image.maxWidth} px.`;
+    return tr("cardMaker.images.badWidth", {
+      width,
+      min: L.image.minWidth,
+      max: L.image.maxWidth,
+    });
   const expected =
     orientation === "portrait"
       ? L.image.portraitRatio
       : 1 / L.image.portraitRatio;
   if (Math.abs(width / height - expected) / expected > L.image.ratioTolerance)
-    return `The image is ${width}×${height}: a ${orientation} card has the shape of an official card (${orientation === "portrait" ? "962×1312" : "1312×962"}).`;
+    return orientation === "portrait"
+      ? tr("cardMaker.images.badShapePortrait", {
+          width,
+          height,
+          shape: OFFICIAL_SHAPE.portrait,
+        })
+      : tr("cardMaker.images.badShapeLandscape", {
+          width,
+          height,
+          shape: OFFICIAL_SHAPE.landscape,
+        });
   return undefined;
 }
 
-export function imageFileSizeProblem(bytes: number): string | undefined {
+/** The size of an official card's image, by orientation. */
+export const OFFICIAL_SHAPE = {
+  portrait: "962×1312",
+  landscape: "1312×962",
+} as const;
+
+export function imageFileSizeProblem(
+  bytes: number,
+): SerializedTranslation | undefined {
   return bytes > L.image.maxBytes
-    ? `The image is ${(bytes / MB).toFixed(1)} MB: an image has at most ${L.image.maxBytes / MB} MB.`
+    ? tr("cardMaker.images.tooBig", {
+        size: (bytes / MB).toFixed(1),
+        max: L.image.maxBytes / MB,
+      })
     : undefined;
 }
 
@@ -811,7 +909,7 @@ export function isAnimatedImage(bytes: Uint8Array): boolean {
 export function imageProblem(
   image: DraftImage,
   orientation: "portrait" | "landscape",
-): string | undefined {
+): SerializedTranslation | undefined {
   return (
     imageFileSizeProblem(image.blob.size) ??
     imageSizeProblem(image.width, image.height, orientation)
@@ -820,21 +918,40 @@ export function imageProblem(
 
 /* Problems */
 
-/** A problem of the draft, as the server would say it, with where it is (`path`, as in the manifest). */
-export interface DraftIssue extends CustomSetIssue {
+/**
+ * A problem of the draft, as the server would say it, with where it is (`path`, as in the manifest). Its message is the
+ * card maker's own (a translation) or the shared checks' (a plain string or a translation): shown with `translateError`.
+ */
+export interface DraftIssue extends Omit<CustomSetIssue, "message"> {
+  message: string | SerializedTranslation;
   /** The abilities editor says it too (under the ability, or with the card's issues). */
   inEditor?: boolean;
 }
 
-const plural = (n: number, word: string) =>
-  `${n} ${word}${n === 1 ? "" : "es"}`;
+/** "Ability 2: …": a message about one ability, numbered as the editor numbers its blocks. */
+const abilityIssue = (index: number, message: string | SerializedTranslation) =>
+  tr("cardMaker.issues.abilityIssue", { number: index + 1, message });
+
+/** The problem of an image in one language: its size or its shape. */
+export const languageImageProblem = (
+  lang: CustomLanguage,
+  problem: SerializedTranslation,
+) =>
+  tr("cardMaker.issues.imageProblem", {
+    language: LANGUAGE_NAMES[lang],
+    problem,
+  });
 
 /** What the manifest alone can't say: images, boxes not placed yet, abilities the catalogue doesn't read. */
 export function draftProblems(draft: Draft): DraftIssue[] {
   const issues: DraftIssue[] = [];
   const languages = orderedLanguages(draft.languages);
   for (const card of draft.cards) {
-    const issue = (path: string, message: string, inEditor?: boolean) =>
+    const issue = (
+      path: string,
+      message: string | SerializedTranslation,
+      inEditor?: boolean,
+    ) =>
       issues.push({
         cardId: card.id,
         path,
@@ -847,16 +964,19 @@ export function draftProblems(draft: Draft): DraftIssue[] {
       if (best === undefined)
         issue(
           `effectOutcome.${i}`,
-          `${abilityName(ability.index)} isn't written from the catalogue: the game can't run it.`,
+          tr("cardMaker.issues.abilityNotInCatalogue", {
+            number: ability.index + 1,
+          }),
           true,
         );
-      else if (best.issues.length > 0)
-        for (const message of new Set(best.issues.map((x) => x.message)))
-          issue(
-            `effectOutcome.${i}`,
-            `${abilityName(ability.index)}: ${message}`,
-            true,
-          );
+      else {
+        const said = new Set<string>();
+        for (const { message } of best.issues) {
+          if (said.has(messageKey(message))) continue;
+          said.add(messageKey(message));
+          issue(`effectOutcome.${i}`, abilityIssue(ability.index, message), true);
+        }
+      }
     });
     // validateCard; the tags' rules are the schema's, said by it.
     for (const cardIssue of analysis.cardIssues)
@@ -864,35 +984,38 @@ export function draftProblems(draft: Draft): DraftIssue[] {
         const at = analysis.written[cardIssue.path[0]];
         issue(
           `effectOutcome.${cardIssue.path[0]}`,
-          `${at ? `${abilityName(at.index)}: ` : ""}${cardIssue.message}`,
+          at ? abilityIssue(at.index, cardIssue.message) : cardIssue.message,
           true,
         );
       }
     if (layout.error)
-      issue(
-        "effectOutcome",
-        'An ability has a line break the game doesn\'t read: only "roll-" and "choose one-" abilities have one line per result or option.',
-      );
+      issue("effectOutcome", tr("cardMaker.issues.lineBreak"));
 
     for (const lang of languages) {
       const image = draft.images[imageKey(card.id, lang)];
-      const name = LANGUAGE_NAMES[lang];
+      const language = LANGUAGE_NAMES[lang];
       if (image === undefined) {
-        issue(`images.${lang}`, `Missing the ${name} image.`);
+        issue(`images.${lang}`, tr("cardMaker.issues.missingImage", { language }));
         continue; // Its boxes are placed on it.
       }
       const problem = imageProblem(image, orientationOf(card));
-      if (problem) issue(`images.${lang}`, `${name} image: ${problem}`);
+      if (problem) issue(`images.${lang}`, languageImageProblem(lang, problem));
       const placed = placedBoxes(card, lang, layout);
-      if (placed.regions < placed.regionTotal)
+      const regionsLeft = placed.regionTotal - placed.regions;
+      if (regionsLeft > 0)
         issue(
           `boxes.${lang}`,
-          `${plural(placed.regionTotal - placed.regions, "ability box")} not placed on the ${name} image yet.`,
+          regionsLeft === 1
+            ? tr("cardMaker.issues.abilityBoxesLeftOne", { count: regionsLeft, language })
+            : tr("cardMaker.issues.abilityBoxesLeftOther", { count: regionsLeft, language }),
         );
-      if (placed.numbers < placed.numberTotal)
+      const numbersLeft = placed.numberTotal - placed.numbers;
+      if (numbersLeft > 0)
         issue(
           `numberBoxes.${lang}`,
-          `${plural(placed.numberTotal - placed.numbers, "number box")} not placed on the ${name} image yet.`,
+          numbersLeft === 1
+            ? tr("cardMaker.issues.numberBoxesLeftOne", { count: numbersLeft, language })
+            : tr("cardMaker.issues.numberBoxesLeftOther", { count: numbersLeft, language }),
         );
     }
   }
@@ -914,7 +1037,7 @@ export function validateDraft(draft: Draft): {
 }
 
 /** Issues on a field: at `path` or inside it ("stats" has "stats.healthPoints"). */
-export const issuesAt = <T extends CustomSetIssue>(
+export const issuesAt = <T extends { path: string }>(
   issues: readonly T[],
   path: string,
 ): T[] =>
@@ -973,7 +1096,7 @@ export function renameCard(draft: Draft, uid: string, id: string): Draft {
   };
 }
 
-/** The id a card's English name suggests, unique in the set. */
+/** The id a card's name (in the set's main language) suggests, unique in the set. */
 export function idFromName(
   draft: Draft,
   card: DraftCard,
@@ -1127,8 +1250,8 @@ const TYPES = CARD_TYPES.map((t) => t.type);
 export function manifestToDraft(
   json: unknown,
   images: readonly ImportedImage[],
-): { draft: Draft; notes: CustomSetIssue[] } {
-  const notes: CustomSetIssue[] = [];
+): { draft: Draft; notes: DraftIssue[] } {
+  const notes: DraftIssue[] = [];
   const set = isObject(json) ? json : {};
   const languages = orderedLanguages(
     Array.isArray(set.languages)
@@ -1148,7 +1271,7 @@ export function manifestToDraft(
   if (draft.id !== id)
     notes.push({
       path: "id",
-      message: `The set id "${id}" isn't one the game takes: the set has a new one, "${draft.id}".`,
+      message: tr("cardMaker.issues.setIdReplaced", { id, newId: draft.id }),
     });
 
   /** Each image goes to the first card with its id in the file. */
@@ -1194,8 +1317,8 @@ export function manifestToDraft(
         cardId,
         path: "id",
         message: valid
-          ? `Two cards had the id "${rawId}": this one is now "${cardId}".`
-          : `The card id "${rawId}" isn't one the game takes: it is now "${cardId}".`,
+          ? tr("cardMaker.issues.cardIdDuplicate", { id: rawId, newId: cardId })
+          : tr("cardMaker.issues.cardIdReplaced", { id: rawId, newId: cardId }),
       });
     if (rawId !== "" && !fileIds.has(rawId)) fileIds.set(rawId, cardId);
 
@@ -1250,7 +1373,10 @@ export function manifestToDraft(
   if (Array.isArray(set.cards) && set.cards.length > L.cardsPerSet)
     notes.push({
       path: "cards",
-      message: `The file has ${set.cards.length} cards: only the first ${L.cardsPerSet} were opened.`,
+      message: tr("cardMaker.issues.tooManyCards", {
+        count: set.cards.length,
+        max: L.cardsPerSet,
+      }),
     });
 
   for (const image of images) {

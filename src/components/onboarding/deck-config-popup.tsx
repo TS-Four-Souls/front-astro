@@ -359,7 +359,11 @@ export const DeckConfigPopup = ({
                   </>
                 }
                 active={customSetFilters[prefix] === true}
-                tooltip={{ title: set.summary.name, content: "Only this custom set's cards.", enabled: true }}
+                tooltip={{
+                  title: set.summary.name,
+                  content: t("customSets.deckFilter.tooltip"),
+                  enabled: true,
+                }}
               />
             ))}
           </div>

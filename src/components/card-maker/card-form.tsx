@@ -3,7 +3,8 @@
  * has, its name and quote in each language, its abilities and tags (the effect editor), its images and boxes.
  * Each problem is shown next to the field it is about (by its path in the manifest).
  */
-import { A_CARD } from "@/shared/effectCatalogue";
+import type { SerializedTranslation } from "@/shared/api";
+import type { CardKind } from "@/shared/effectCatalogue";
 import {
   CUSTOM_CARD_LIMITS,
   customCardSlug,
@@ -14,7 +15,6 @@ import {
   CARD_TYPES,
   LANGUAGE_NAMES,
   REWARD_KEYS,
-  SUBTYPES,
   allowedTags,
   cardIdProblem,
   editorKind,
@@ -23,8 +23,10 @@ import {
   issuesAt,
   mainLanguage,
   orderedLanguages,
+  problemCount,
   readCard,
   renameCard,
+  tr,
   typeLabel,
   withType,
   type Draft,
@@ -36,6 +38,7 @@ import {
   type RewardKind,
 } from "@/utils/cardMaker";
 import { useEffect, useId, useState } from "react";
+import { useLanguageContext } from "../contexts/language-context";
 import { AbilitiesEditor } from "../effect-editor/abilities-editor";
 import { CardImages } from "./card-images";
 import {
@@ -71,20 +74,36 @@ const FIELD_PATHS = [
 ];
 const TAG_PATHS = ["trinket", "guppy", "eternal", "indomitable"];
 
-const REWARD_LABELS: Record<RewardKey, string> = {
-  soul: "Souls",
-  coin: "Cents (¢)",
-  loot: "Loot",
-  treasure: "Treasures",
+/** Types whose copies the engine doesn't count: a character is offered once, and its starting item comes with it. */
+const ONE_COPY: readonly CustomCardType[] = ["character", "eternal"];
+
+const REWARD_LABELS: Record<RewardKey, SerializedTranslation> = {
+  soul: tr("cardMaker.rewards.soul"),
+  coin: tr("cardMaker.rewards.coin"),
+  loot: tr("cardMaker.rewards.loot"),
+  treasure: tr("cardMaker.rewards.treasure"),
 };
-const REWARD_KINDS: readonly { value: RewardKind | ""; label: string }[] = [
-  { value: "", label: "None" },
-  { value: "number", label: "A number" },
-  { value: "roll", label: "A die roll" },
-  { value: "counters", label: "One per counter on it" },
-  { value: "allNumber", label: "A number, to every player" },
-  { value: "allRoll", label: "A die roll, to every player" },
+const REWARD_KINDS: readonly {
+  value: RewardKind | "";
+  label: SerializedTranslation;
+}[] = [
+  { value: "", label: tr("cardMaker.rewards.kinds.none") },
+  { value: "number", label: tr("cardMaker.rewards.kinds.number") },
+  { value: "roll", label: tr("cardMaker.rewards.kinds.roll") },
+  { value: "counters", label: tr("cardMaker.rewards.kinds.counters") },
+  { value: "allNumber", label: tr("cardMaker.rewards.kinds.allNumber") },
+  { value: "allRoll", label: tr("cardMaker.rewards.kinds.allRoll") },
 ];
+/** "Read as a loot card's abilities.", by the kind of card the editor reads. */
+const READ_AS: Record<CardKind, SerializedTranslation> = {
+  item: tr("cardMaker.abilities.readAs.item"),
+  trinket: tr("cardMaker.abilities.readAs.trinket"),
+  loot: tr("cardMaker.abilities.readAs.loot"),
+  room: tr("cardMaker.abilities.readAs.room"),
+  monster: tr("cardMaker.abilities.readAs.monster"),
+  event: tr("cardMaker.abilities.readAs.event"),
+  curse: tr("cardMaker.abilities.readAs.curse"),
+};
 
 export interface CardFormProps {
   draft: Draft;
@@ -106,26 +125,34 @@ export const CardForm = ({
   onDuplicate,
   onDelete,
 }: CardFormProps) => {
+  const { t, ts, translateError } = useLanguageContext();
   const ids = useId();
   const { analysis, layout, fields } = readCard(card);
   const languages = orderedLanguages(draft.languages);
   const main = languages[0]!;
   const name = card.i18n[main]?.name.trim() || card.id;
+  const hasCount = !ONE_COPY.includes(card.type);
   const at = (path: string) => issuesAt(issues, path);
+  // A problem about a hidden field (the copies of a character) is shown at the top.
   const other = issues.filter(
     (issue) =>
       !FIELD_PATHS.some(
-        (path) => issue.path === path || issue.path.startsWith(`${path}.`),
+        (path) =>
+          (path !== "count" || hasCount) &&
+          (issue.path === path || issue.path.startsWith(`${path}.`)),
       ),
   );
 
-  // The card's own problems about its abilities and tags, under the editor: those it doesn't say already.
-  const editorMessages = new Set([
-    ...analysis.cardIssues.map((i) => i.message),
-    ...analysis.tagIssues,
-  ]);
+  // The card's own problems about its abilities and tags, under the editor: those it doesn't say already (compared as
+  // shown: the editor and the checks may say the same thing, one as a string and the other as a translation).
+  const editorMessages = new Set(
+    [...analysis.cardIssues.map((i) => i.message), ...analysis.tagIssues].map(
+      translateError,
+    ),
+  );
   const abilityIssues = issues.filter(
-    (issue) => !issue.inEditor && !editorMessages.has(issue.message),
+    (issue) =>
+      !issue.inEditor && !editorMessages.has(translateError(issue.message)),
   );
   const blockMessages = (block: number) =>
     abilityIssues
@@ -135,7 +162,7 @@ export const CardForm = ({
           match !== null && analysis.written[Number(match[1])]?.index === block
         );
       })
-      .map((issue) => issue.message);
+      .map((issue) => translateError(issue.message));
   const cardAbilityIssues = abilityIssues.filter(
     (issue) =>
       issue.path === "effectOutcome" ||
@@ -189,23 +216,23 @@ export const CardForm = ({
             {name}
           </h2>
           <p className="text-sm text-taupe-300">
-            {typeLabel(card)} ·{" "}
+            {translateError(typeLabel(card))} ·{" "}
             <span className={problems > 0 ? "text-red-300" : "text-green-300"}>
-              {problems === 0
-                ? "no problem"
-                : `${problems} problem${problems === 1 ? "" : "s"}`}
+              {ts(problemCount(problems))}
             </span>
           </p>
         </div>
-        <SmallButton onClick={onDuplicate}>Duplicate</SmallButton>
+        <SmallButton onClick={onDuplicate}>
+          {t("cardMaker.card.duplicate")}
+        </SmallButton>
         <SmallButton onClick={onDelete} className="hover:bg-red-900">
-          Delete
+          {t("cardMaker.card.delete")}
         </SmallButton>
       </header>
 
       {other.length > 0 && <IssueList issues={other} />}
 
-      <FieldGroup legend="Card">
+      <FieldGroup legend={t("cardMaker.card.legend")}>
         <div className="flex flex-wrap gap-4">
           <IdField
             draft={draft}
@@ -215,10 +242,16 @@ export const CardForm = ({
             onChange={onChange}
           />
           <SelectField
-            label="Type"
+            label={t("cardMaker.card.type")}
             value={card.type}
-            options={CARD_TYPES.map((t) => ({ value: t.type, label: t.label }))}
-            hint={CARD_TYPES.find((t) => t.type === card.type)?.about}
+            options={CARD_TYPES.map((type) => ({
+              value: type.type,
+              label: ts(type.label),
+            }))}
+            hint={(() => {
+              const about = CARD_TYPES.find((c) => c.type === card.type)?.about;
+              return about && ts(about);
+            })()}
             issues={at("type")}
             onChange={(type: CustomCardType) =>
               onChange((c) => withType(c, type))
@@ -226,9 +259,12 @@ export const CardForm = ({
           />
           {fields.subtypes && (
             <SelectField
-              label="Subtype"
+              label={t("cardMaker.card.subtype")}
               value={card.subtype}
-              options={fields.subtypes}
+              options={fields.subtypes.map((subtype) => ({
+                value: subtype.value,
+                label: ts(subtype.label),
+              }))}
               issues={at("subtype")}
               onChange={(subtype) =>
                 onChange((c) => withType(c, c.type, subtype))
@@ -237,23 +273,25 @@ export const CardForm = ({
           )}
         </div>
         <div className="flex flex-wrap gap-4">
+          {hasCount && (
+            <NumberField
+              label={t("cardMaker.card.count")}
+              value={card.count}
+              min={L.defaultCountPerCard.min}
+              max={L.defaultCountPerCard.max}
+              placeholder="1"
+              hint={t("cardMaker.card.countHint")}
+              issues={at("count")}
+              onChange={(count) => onChange((c) => ({ ...c, count }))}
+            />
+          )}
           <NumberField
-            label="Copies in its deck"
-            value={card.count}
-            min={L.defaultCountPerCard.min}
-            max={L.defaultCountPerCard.max}
-            placeholder="1"
-            hint="The default on the game's settings screen."
-            issues={at("count")}
-            onChange={(count) => onChange((c) => ({ ...c, count }))}
-          />
-          <NumberField
-            label="Minimum players"
+            label={t("cardMaker.card.minimumPlayers")}
             value={card.minimumPlayers}
             min={1}
             max={4}
             placeholder="1"
-            hint="Left out of games with fewer players."
+            hint={t("cardMaker.card.minimumPlayersHint")}
             issues={at("minimumPlayers")}
             onChange={(minimumPlayers) =>
               onChange((c) => ({ ...c, minimumPlayers }))
@@ -261,10 +299,10 @@ export const CardForm = ({
           />
           {fields.eternalCard && (
             <SelectField
-              label="Starting item"
+              label={t("cardMaker.card.startingItem")}
               value={card.eternalCard ?? ""}
               options={[
-                { value: "", label: "None" },
+                { value: "", label: t("cardMaker.common.none") },
                 ...eternals.map((c) => ({
                   value: c.id,
                   label: `${c.i18n[main]?.name.trim() || c.id} (${c.id})`,
@@ -274,15 +312,17 @@ export const CardForm = ({
                   ? [
                       {
                         value: card.eternalCard,
-                        label: `${card.eternalCard} (not a starting item of the set)`,
+                        label: t("cardMaker.card.startingItemMissing", {
+                          id: card.eternalCard,
+                        }),
                       },
                     ]
                   : []),
               ]}
               hint={
                 eternals.length === 0
-                  ? 'Add a card of the type "Starting item" to choose it here.'
-                  : "One of the set's starting items."
+                  ? t("cardMaker.card.startingItemNone")
+                  : t("cardMaker.card.startingItemHint")
               }
               issues={at("eternalCard")}
               onChange={(id) =>
@@ -297,13 +337,13 @@ export const CardForm = ({
       </FieldGroup>
 
       {fields.stats !== "none" && (
-        <FieldGroup legend="Stats">
+        <FieldGroup legend={t("cardMaker.stats.legend")}>
           {fields.statsWhy && (
-            <p className="text-sm text-taupe-300">{fields.statsWhy}</p>
+            <p className="text-sm text-taupe-300">{ts(fields.statsWhy)}</p>
           )}
           <div className="flex flex-wrap gap-4">
             <NumberField
-              label="Health (HP)"
+              label={t("cardMaker.stats.health")}
               value={card.stats.healthPoints}
               min={L.statValue.min}
               max={L.statValue.max}
@@ -313,7 +353,7 @@ export const CardForm = ({
               }
             />
             <NumberField
-              label="Attack"
+              label={t("cardMaker.stats.attack")}
               value={card.stats.attackPoints}
               min={L.statValue.min}
               max={L.statValue.max}
@@ -324,11 +364,11 @@ export const CardForm = ({
             />
             {fields.stats === "monster" && (
               <NumberField
-                label="Evasion"
+                label={t("cardMaker.stats.evasion")}
                 value={card.stats.evasionPoints}
                 min={L.evasion.min}
                 max={L.evasion.max}
-                hint="An attack roll of this or more hits."
+                hint={t("cardMaker.stats.evasionHint")}
                 issues={at("stats.evasionPoints")}
                 onChange={(evasionPoints) =>
                   onChange((c) => ({
@@ -346,15 +386,15 @@ export const CardForm = ({
       )}
 
       {fields.rewards && (
-        <FieldGroup legend="Rewards">
+        <FieldGroup legend={t("cardMaker.rewards.legend")}>
           <p className="text-sm text-taupe-300">
-            What the player who kills it gains.
+            {t("cardMaker.rewards.intro")}
           </p>
           <div className="flex flex-wrap gap-x-6 gap-y-3">
             {REWARD_KEYS.map((key) => (
               <RewardField
                 key={key}
-                label={REWARD_LABELS[key]}
+                label={ts(REWARD_LABELS[key])}
                 reward={card.rewards[key]}
                 issues={at(`rewards.${key}`)}
                 onChange={(reward) =>
@@ -366,7 +406,7 @@ export const CardForm = ({
               />
             ))}
             <NumberField
-              label="Shop items stolen"
+              label={t("cardMaker.rewards.shopItem")}
               value={card.rewards.shopItem}
               min={L.statValue.min}
               max={L.statValue.max}
@@ -382,13 +422,15 @@ export const CardForm = ({
         </FieldGroup>
       )}
 
-      <FieldGroup legend="Name and quote">
+      <FieldGroup legend={t("cardMaker.text.legend")}>
         {languages.map((lang) => (
           <div
             key={lang}
             className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
             <TextField
-              label={`Name (${LANGUAGE_NAMES[lang]})`}
+              label={t("cardMaker.fields.nameIn", {
+                language: LANGUAGE_NAMES[lang],
+              })}
               value={card.i18n[lang]?.name ?? ""}
               issues={[
                 ...issuesAt(issues, `i18n.${lang}.name`),
@@ -397,10 +439,12 @@ export const CardForm = ({
               onChange={(value) => setName(lang, value)}
             />
             <TextField
-              label={`Quote (${LANGUAGE_NAMES[lang]})`}
+              label={t("cardMaker.fields.quoteIn", {
+                language: LANGUAGE_NAMES[lang],
+              })}
               value={card.i18n[lang]?.quote ?? ""}
               multiline
-              hint={lang === "en" ? "Optional." : undefined}
+              hint={t("cardMaker.common.optional")}
               issues={issuesAt(issues, `i18n.${lang}.quote`)}
               onChange={(value) => setQuote(lang, value)}
             />
@@ -415,10 +459,7 @@ export const CardForm = ({
 
       <section className="flex flex-col gap-2">
         <p className="text-sm text-taupe-300">
-          Read as {A_CARD[analysis.cardKind]}'s abilities. Only what the game
-          knows how to run can be written: type, or press Ctrl+Space or Alt+↓ in
-          a field to see what can come next. The card image must show the
-          abilities as the game writes them ("Use this wording").
+          {ts(READ_AS[analysis.cardKind])} {t("cardMaker.abilities.help")}
         </p>
         <AbilitiesEditor
           key={card.uid}
@@ -462,6 +503,7 @@ const IdField = ({
   onDraftChange: (update: (draft: Draft) => Draft) => void;
   onChange: (update: (card: DraftCard) => DraftCard) => void;
 }) => {
+  const { t } = useLanguageContext();
   const main = mainLanguage(draft);
   const [text, setText] = useState(card.id);
   // Renamed from elsewhere (the name in the set's main language).
@@ -471,19 +513,30 @@ const IdField = ({
 
   return (
     <TextField
-      label="Card id"
+      label={t("cardMaker.card.id")}
       value={text}
       issues={[
         ...(problem
-          ? [{ message: `${problem} The card keeps the id "${card.id}".` }]
+          ? [
+              {
+                message: tr("cardMaker.card.idKept", {
+                  problem,
+                  id: card.id,
+                }),
+              },
+            ]
           : []),
         ...issues,
       ]}
       hint={
         <>
-          In a game: {customCardSlug(draft.id || "set", card.id)}.{" "}
+          {t("cardMaker.card.idInGame", {
+            slug: customCardSlug(draft.id || "set", card.id),
+          })}{" "}
           {card.idFromName ? (
-            "It follows the English name until you edit it."
+            t("cardMaker.card.idFollowsName", {
+              language: LANGUAGE_NAMES[main],
+            })
           ) : (
             <button
               type="button"
@@ -501,11 +554,17 @@ const IdField = ({
                   return renameCard(
                     followed,
                     card.uid,
-                    idFromName(followed, current, current.i18n[main]?.name ?? ""),
+                    idFromName(
+                      followed,
+                      current,
+                      current.i18n[main]?.name ?? "",
+                    ),
                   );
                 })
               }>
-              Follow the English name
+              {t("cardMaker.card.followName", {
+                language: LANGUAGE_NAMES[main],
+              })}
             </button>
           )}
         </>
@@ -542,13 +601,17 @@ const RewardField = ({
   issues: readonly DraftIssue[];
   onChange: (reward: DraftReward | undefined) => void;
 }) => {
+  const { t, ts } = useLanguageContext();
   const numbered = reward?.kind === "number" || reward?.kind === "allNumber";
   return (
     <div className="flex items-start gap-2">
       <SelectField
         label={label}
         value={reward?.kind ?? ""}
-        options={REWARD_KINDS}
+        options={REWARD_KINDS.map((kind) => ({
+          value: kind.value,
+          label: ts(kind.label),
+        }))}
         issues={numbered ? [] : issues}
         onChange={(kind) =>
           onChange(
@@ -566,7 +629,7 @@ const RewardField = ({
       />
       {numbered && (
         <NumberField
-          label={`${label}: how many`}
+          label={t("cardMaker.rewards.howMany", { reward: label })}
           value={reward.value}
           min={L.statValue.min}
           max={L.statValue.max}

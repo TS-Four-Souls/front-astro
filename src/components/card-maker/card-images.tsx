@@ -2,14 +2,17 @@
  * A card's images and boxes (CUSTOM_CARDS_PLAN.md §5, steps 4 and 5): for each language of the set, the finished card
  * image, checked before it is kept, and its boxes placed with the box editor.
  */
+import type { SerializedTranslation } from "@/shared/api";
 import { CUSTOM_CARD_LIMITS, type CustomLanguage } from "@/shared/customCards";
 import {
   LANGUAGE_NAMES,
+  OFFICIAL_SHAPE,
   imageKey,
   issuesAt,
   orderedLanguages,
   orientationOf,
   placedBoxes,
+  problemCount,
   slotBoxes,
   withSlotBoxes,
   type CardLayout,
@@ -21,7 +24,8 @@ import {
 import { checkImageFile } from "@/utils/cardMakerDraft";
 import { cn } from "@/utils/cn";
 import { useId, useRef, useState, type KeyboardEvent } from "react";
-import { BoxEditor } from "./box-editor";
+import { useLanguageContext } from "../contexts/language-context";
+import { BoxEditor, type BoxSlot } from "./box-editor";
 import { IssueList, SmallButton, describedBy } from "./fields";
 import { imageUrl } from "./image-urls";
 
@@ -44,6 +48,7 @@ export const CardImages = ({
   onImage: (lang: CustomLanguage, image: DraftImage | undefined) => void;
   onChange: (update: (card: DraftCard) => DraftCard) => void;
 }) => {
+  const { t, ts } = useLanguageContext();
   const languages = orderedLanguages(draft.languages);
   const main = languages[0]!;
   const [chosen, setChosen] = useState<CustomLanguage>(main);
@@ -71,19 +76,13 @@ export const CardImages = ({
   return (
     <section className="flex flex-col gap-3" aria-labelledby={`${ids}-heading`}>
       <h3 id={`${ids}-heading`} className="text-sm text-taupe-300 uppercase">
-        Images and boxes
+        {t("cardMaker.images.heading")}
       </h3>
-      <p className="text-sm text-taupe-300">
-        One finished card image per language: the card maker never draws the
-        card. On each image, place a box over every ability (one per result of a
-        roll, one per option of "choose one"), then one over every number in the
-        abilities, in reading order. The game highlights them and writes changed
-        numbers over them.
-      </p>
+      <p className="text-sm text-taupe-300">{t("cardMaker.images.intro")}</p>
       {languages.length > 1 && (
         <div
           role="tablist"
-          aria-label="Language of the image"
+          aria-label={t("cardMaker.images.languageTabs")}
           className="flex flex-wrap gap-2">
           {languages.map((l, i) => {
             const count = issues.filter(
@@ -111,18 +110,15 @@ export const CardImages = ({
                     ? "bg-taupe-200 text-taupe-900"
                     : "bg-taupe-700 hover:bg-taupe-600",
                 )}>
-                {LANGUAGE_NAMES[l]}
+                {ts(LANGUAGE_NAMES[l])}
                 {count > 0 && (
                   <span
                     className={cn(
                       "ml-2 rounded-full px-1.5 text-xs",
                       l === lang ? "bg-red-800 text-white" : "bg-red-900/70",
                     )}>
-                    {count}
-                    <span className="sr-only">
-                      {" "}
-                      problem{count === 1 ? "" : "s"}
-                    </span>
+                    <span aria-hidden="true">{count}</span>
+                    <span className="sr-only"> {ts(problemCount(count))}</span>
                   </span>
                 )}
               </button>
@@ -172,11 +168,15 @@ const LanguageImage = ({
   onImage: (image: DraftImage | undefined) => void;
   onChange: (update: (card: DraftCard) => DraftCard) => void;
 }) => {
+  const { t, ts, translateError } = useLanguageContext();
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
   const [checking, setChecking] = useState(false);
-  const [refused, setRefused] = useState<string | null>(null);
-  const name = LANGUAGE_NAMES[lang];
+  const [refused, setRefused] = useState<{
+    file: string;
+    error: SerializedTranslation;
+  } | null>(null);
+  const language = ts(LANGUAGE_NAMES[lang]);
   const orientation = orientationOf(card);
   const imageIssues = issuesAt(issues, `images.${lang}`);
   const boxIssues = [
@@ -186,7 +186,18 @@ const LanguageImage = ({
   const placed = placedBoxes(card, lang, layout);
   // Boxes can be copied from the set's main language.
   const fromMain = lang === main ? undefined : slotBoxes(card, main, layout);
-  const shape = orientation === "portrait" ? "962×1312" : "1312×962";
+  const shape = OFFICIAL_SHAPE[orientation];
+  const hint = {
+    maxSize: L.maxBytes / 1024 / 1024,
+    minWidth: L.minWidth,
+    maxWidth: L.maxWidth,
+    shape,
+  };
+  // A number's label is a translation; a region's is its ability text.
+  const slots = layout.slots.map(
+    (slot): BoxSlot => ({ ...slot, label: translateError(slot.label) }),
+  );
+  const boxCount = layout.slots.length;
 
   async function onFile(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -197,7 +208,7 @@ const LanguageImage = ({
     const checked = await checkImageFile(file, orientation);
     setChecking(false);
     if (checked.success) onImage(checked.image);
-    else setRefused(`${file.name}: ${checked.error}`);
+    else setRefused({ file: file.name, error: checked.error });
   }
 
   return (
@@ -206,7 +217,7 @@ const LanguageImage = ({
         {image && (
           <img
             src={imageUrl(image.blob)}
-            alt={`The ${name} image of the card`}
+            alt={t("cardMaker.images.alt", { language })}
             className={cn(
               "rounded-md border border-taupe-600 object-contain",
               orientation === "portrait" ? "h-40" : "w-40",
@@ -215,7 +226,7 @@ const LanguageImage = ({
         )}
         <div className="flex min-w-0 flex-1 flex-col gap-2">
           <label htmlFor={`${id}-file`} className="text-xs text-taupe-300">
-            {name} image
+            {t("cardMaker.fields.imageIn", { language })}
           </label>
           <div className="flex flex-wrap items-center gap-2">
             <input
@@ -237,28 +248,37 @@ const LanguageImage = ({
             {image && (
               <SmallButton
                 onClick={() => onImage(undefined)}
-                aria-label={`Remove the ${name} image`}>
-                Remove
+                aria-label={t("cardMaker.images.removeLabel", { language })}>
+                {t("cardMaker.images.remove")}
               </SmallButton>
             )}
           </div>
           <p id={`${id}-hint`} className="text-xs text-taupe-400">
-            PNG, JPEG or WebP, {L.maxBytes / 1024 / 1024} MB at most,{" "}
-            {L.minWidth} to {L.maxWidth} px wide, the shape of an official{" "}
-            {orientation} card ({shape}).
+            {orientation === "portrait"
+              ? t("cardMaker.images.hintPortrait", hint)
+              : t("cardMaker.images.hintLandscape", hint)}
             {image &&
               image.width > 0 &&
-              ` This one: ${image.width}×${image.height}, ${(image.blob.size / 1024).toFixed(0)} KB.`}
+              ` ${t("cardMaker.images.thisOne", {
+                width: image.width,
+                height: image.height,
+                size: (image.blob.size / 1024).toFixed(0),
+              })}`}
           </p>
           {checking && (
-            <p className="text-sm text-taupe-200">Checking the image…</p>
+            <p className="text-sm text-taupe-200">
+              {t("cardMaker.images.checking")}
+            </p>
           )}
           {refused !== null && (
             <p
               id={`${id}-refused`}
               role="alert"
               className="text-sm text-red-300">
-              Not kept. {refused}
+              {t("cardMaker.images.refused", {
+                file: refused.file,
+                error: refused.error,
+              })}
             </p>
           )}
           <IssueList id={`${id}-issues`} issues={imageIssues} />
@@ -268,37 +288,59 @@ const LanguageImage = ({
       {image ? (
         <div className="flex flex-col gap-2">
           <p className="text-sm text-taupe-200">
-            {placed.regions} of {placed.regionTotal} ability box
-            {placed.regionTotal === 1 ? "" : "es"} and {placed.numbers} of{" "}
-            {placed.numberTotal} number box
-            {placed.numberTotal === 1 ? "" : "es"} placed.
+            {t("cardMaker.images.placed", {
+              abilityBoxes:
+                placed.regionTotal === 1
+                  ? t("cardMaker.images.abilityBoxesOne", {
+                      placed: placed.regions,
+                      total: placed.regionTotal,
+                    })
+                  : t("cardMaker.images.abilityBoxesOther", {
+                      placed: placed.regions,
+                      total: placed.regionTotal,
+                    }),
+              numberBoxes:
+                placed.numberTotal === 1
+                  ? t("cardMaker.images.numberBoxesOne", {
+                      placed: placed.numbers,
+                      total: placed.numberTotal,
+                    })
+                  : t("cardMaker.images.numberBoxesOther", {
+                      placed: placed.numbers,
+                      total: placed.numberTotal,
+                    }),
+            })}
           </p>
-          {layout.slots.length === 0 && (
+          {boxCount === 0 && (
             <p className="text-sm text-taupe-300">
-              The card has no ability: it needs no box.
+              {t("cardMaker.images.noBoxNeeded")}
             </p>
           )}
           <BoxEditor
             imageUrl={imageUrl(image.blob)}
             orientation={orientation}
-            slots={layout.slots}
+            slots={slots}
             boxes={slotBoxes(card, lang, layout)}
             onChange={(boxes) =>
               onChange((c) => withSlotBoxes(c, lang, layout, boxes))
             }
             copyFrom={
               fromMain?.some(Boolean)
-                ? { label: LANGUAGE_NAMES[main], boxes: fromMain }
+                ? { label: ts(LANGUAGE_NAMES[main]), boxes: fromMain }
                 : undefined
             }
           />
           <IssueList issues={boxIssues} />
         </div>
       ) : (
-        layout.slots.length > 0 && (
+        boxCount > 0 && (
           <p className="text-sm text-taupe-300">
-            Add the {name} image to place its {layout.slots.length} box
-            {layout.slots.length === 1 ? "" : "es"}.
+            {boxCount === 1
+              ? t("cardMaker.images.addImageOne", { language, count: boxCount })
+              : t("cardMaker.images.addImageOther", {
+                  language,
+                  count: boxCount,
+                })}
           </p>
         )
       )}

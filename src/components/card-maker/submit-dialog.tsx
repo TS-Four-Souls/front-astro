@@ -2,9 +2,12 @@
  * Sends the card maker's set to the admins, to be added to the official game (CUSTOM_CARDS_PLAN.md §10, M10).
  * The set is exported first (no problem left): this dialog gets its file.
  */
-import { CUSTOM_CARD_LIMITS, type CustomSetIssue } from "@/shared/customCards";
+import type { SerializedTranslation } from "@/shared/api";
+import { CUSTOM_CARD_LIMITS } from "@/shared/customCards";
+import type { DraftIssue } from "@/utils/cardMaker";
 import { submitCustomSet } from "@/utils/customSetSubmit";
 import { useId, useState } from "react";
+import { useLanguageContext } from "../contexts/language-context";
 import { Dialog, DialogButton, IssueItems } from "./dialog";
 import { TextField } from "./fields";
 
@@ -24,12 +27,16 @@ export const SubmitDialog = ({
   onSent: () => void;
   onCancel: () => void;
 }) => {
+  const { t, translateError } = useLanguageContext();
   const [message, setMessage] = useState("");
   const [email, setEmail] = useState("");
   const [consent, setConsent] = useState(false);
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState("");
-  const [issues, setIssues] = useState<CustomSetIssue[]>([]);
+  /** The server's refusal (a plain string or a translation), null before. */
+  const [error, setError] = useState<string | SerializedTranslation | null>(
+    null,
+  );
+  const [issues, setIssues] = useState<DraftIssue[]>([]);
   const consentId = useId();
 
   const ready =
@@ -38,15 +45,16 @@ export const SubmitDialog = ({
     message.length <= MAX_MESSAGE &&
     !sending;
   const missing = !consent
-    ? "Tick the box first."
+    ? t("cardMaker.submit.tickFirst")
     : message.trim() === ""
-      ? "Write a message first."
+      ? t("cardMaker.submit.writeFirst")
       : "";
+  const size = (file.size / 1024 / 1024).toFixed(1);
 
   async function send() {
     if (!ready) return;
     setSending(true);
-    setError("");
+    setError(null);
     setIssues([]);
     const response = await submitCustomSet(file, { message, email });
     setSending(false);
@@ -57,40 +65,54 @@ export const SubmitDialog = ({
 
   return (
     <Dialog
-      title="Send to the game"
+      title={t("cardMaker.submit.title")}
       onCancel={onCancel}
       className="w-[min(90vw,40rem)] p-6"
       actions={
         <>
-          <DialogButton onClick={onCancel}>Cancel</DialogButton>
+          <DialogButton onClick={onCancel}>
+            {t("common.cancelButton")}
+          </DialogButton>
           <DialogButton
             onClick={send}
             disabled={!ready}
             className="bg-amber-700">
-            {sending ? "Sending…" : "Send"}
+            {sending
+              ? t("cardMaker.submit.sending")
+              : t("cardMaker.submit.send")}
           </DialogButton>
         </>
       }>
       <p>
-        Send "{setName}" ({cardCount} card{cardCount === 1 ? "" : "s"},{" "}
-        {(file.size / 1024 / 1024).toFixed(1)} MB) to the game's team. If they
-        like it, its cards become official cards, for every player, in every
-        room. They may change their text or boxes to fit the other cards.
+        {cardCount === 1
+          ? t("cardMaker.submit.introOne", {
+              name: setName,
+              count: cardCount,
+              size,
+            })
+          : t("cardMaker.submit.introOther", {
+              name: setName,
+              count: cardCount,
+              size,
+            })}
       </p>
       <TextField
-        label="Message (required)"
+        label={t("cardMaker.submit.message")}
         value={message}
         onChange={setMessage}
         multiline
         maxLength={MAX_MESSAGE}
-        hint={`What is the set, who made the cards and their images. ${message.length}/${MAX_MESSAGE}`}
+        hint={t("cardMaker.submit.messageHint", {
+          length: message.length,
+          max: MAX_MESSAGE,
+        })}
       />
       <TextField
-        label="Email (optional)"
+        label={t("cardMaker.submit.email")}
         value={email}
         onChange={setEmail}
         maxLength={254}
-        hint="To answer you. It is only seen by the game's team."
+        hint={t("cardMaker.submit.emailHint")}
       />
       <label
         htmlFor={consentId}
@@ -102,19 +124,20 @@ export const SubmitDialog = ({
           onChange={(e) => setConsent(e.target.checked)}
           className="mt-0.5 size-4 shrink-0 accent-amber-400"
         />
-        <span>
-          I made these cards and their images, or may share them, and I agree
-          that they are added to the game, free, for everyone to play.
-        </span>
+        <span>{t("cardMaker.submit.consent")}</span>
       </label>
       <p role="status" className="text-sm text-taupe-300 empty:hidden">
-        {sending ? "Sending…" : !ready && error === "" ? missing : ""}
+        {sending
+          ? t("cardMaker.submit.sending")
+          : !ready && error === null
+            ? missing
+            : ""}
       </p>
-      {error !== "" && (
+      {error !== null && (
         <div
           role="alert"
           className="flex flex-col gap-2 rounded-md border border-red-400/70 p-3 text-sm text-red-100">
-          <p>{error}</p>
+          <p>{translateError(error)}</p>
           {issues.length > 0 && <IssueItems issues={issues} />}
         </div>
       )}

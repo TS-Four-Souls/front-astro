@@ -2,9 +2,10 @@
  * The card maker's dialogs, as MissingCustomSetsDialog does them: focus goes to the first button (or the one given),
  * Tab stays in the dialog, Escape and the backdrop cancel, and focus goes back where it was on close.
  */
-import type { CustomSetIssue } from "@/shared/customCards";
+import type { DraftIssue } from "@/utils/cardMaker";
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { cn } from "@/utils/cn";
+import { useLanguageContext } from "../contexts/language-context";
 import { Popup } from "../popup";
 
 const FOCUSABLE =
@@ -103,21 +104,26 @@ export const ConfirmDialog = ({
   confirmLabel: string;
   onConfirm: () => void;
   onCancel: () => void;
-}) => (
-  <Dialog
-    title={title}
-    onCancel={onCancel}
-    actions={
-      <>
-        <DialogButton onClick={onCancel}>Cancel</DialogButton>
-        <DialogButton onClick={onConfirm} className="bg-red-800">
-          {confirmLabel}
-        </DialogButton>
-      </>
-    }>
-    {children}
-  </Dialog>
-);
+}) => {
+  const { t } = useLanguageContext();
+  return (
+    <Dialog
+      title={title}
+      onCancel={onCancel}
+      actions={
+        <>
+          <DialogButton onClick={onCancel}>
+            {t("common.cancelButton")}
+          </DialogButton>
+          <DialogButton onClick={onConfirm} className="bg-red-800">
+            {confirmLabel}
+          </DialogButton>
+        </>
+      }>
+      {children}
+    </Dialog>
+  );
+};
 
 /** A message with a list of problems (a file that can't be opened, an export that waits). */
 export const IssuesDialog = ({
@@ -128,26 +134,28 @@ export const IssuesDialog = ({
 }: {
   title: string;
   children?: ReactNode;
-  issues: readonly CustomSetIssue[];
+  issues: readonly DraftIssue[];
   onClose: () => void;
-}) => (
-  <Dialog
-    title={title}
-    onCancel={onClose}
-    className="w-[min(90vw,44rem)] p-6"
-    actions={<DialogButton onClick={onClose}>Close</DialogButton>}>
-    {children}
-    {issues.length > 0 && <IssueItems issues={issues} />}
-  </Dialog>
-);
-
-/** Problems, grouped by card. */
-export const IssueItems = ({
-  issues,
-}: {
-  issues: readonly CustomSetIssue[];
 }) => {
-  const groups = new Map<string, CustomSetIssue[]>();
+  const { t } = useLanguageContext();
+  return (
+    <Dialog
+      title={title}
+      onCancel={onClose}
+      className="w-[min(90vw,44rem)] p-6"
+      actions={
+        <DialogButton onClick={onClose}>{t("common.closeButton")}</DialogButton>
+      }>
+      {children}
+      {issues.length > 0 && <IssueItems issues={issues} />}
+    </Dialog>
+  );
+};
+
+/** Problems, grouped by card. Messages are the card maker's (translations) or the shared checks' and the server's. */
+export const IssueItems = ({ issues }: { issues: readonly DraftIssue[] }) => {
+  const { t, translateError } = useLanguageContext();
+  const groups = new Map<string, DraftIssue[]>();
   for (const issue of issues) {
     const key = issue.cardId ?? "";
     groups.set(key, [...(groups.get(key) ?? []), issue]);
@@ -157,15 +165,21 @@ export const IssueItems = ({
       {[...groups].map(([cardId, list]) => (
         <li key={cardId}>
           <p className="font-bold">
-            {cardId === "" ? "The set" : `Card "${cardId}"`}
+            {cardId === ""
+              ? t("cardMaker.problems.theSet")
+              : t("cardMaker.problems.card", { id: cardId })}
           </p>
           <ul className="list-disc pl-5">
             {list.map((issue, i) => (
               <li key={i}>
                 {issue.path && (
-                  <span className="text-taupe-300">{issue.path}: </span>
+                  <span className="text-taupe-300">
+                    {t("cardMaker.problems.fieldLabel", {
+                      field: issue.path,
+                    })}{" "}
+                  </span>
                 )}
-                {issue.message}
+                {translateError(issue.message)}
               </li>
             ))}
           </ul>
@@ -176,8 +190,8 @@ export const IssueItems = ({
 };
 
 /**
- * A dialog's button, with the look of `Button` (../button.tsx). Not that component: it brings the language context and,
- * through it, the game's socket, which this standalone page doesn't need; and it keeps the focus where it is.
+ * A dialog's button, with the look of `Button` (../button.tsx). Not that component: this one keeps the focus where it
+ * is, and the dialogs only need its look.
  */
 export const DialogButton = ({
   onClick,
