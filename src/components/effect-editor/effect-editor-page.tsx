@@ -82,8 +82,10 @@ export const EffectEditorPage = () => {
   const [kind, setKind] = useState<Kind>("item");
   const [tags, setTags] = useState<Partial<Record<Tag, boolean>>>({});
   const [abilities, setAbilities] = useState<Ability[]>([{ key: 0, text: "" }]);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"" | "copied" | "failed">("");
   const keys = useRef(1);
+  /** The block "+ Add an ability" added: the one to focus. */
+  const added = useRef<number | null>(null);
 
   const offered = TAGS.filter((t) => t.kinds.includes(kind));
   const trinket = kind === "loot" && tags.trinket === true;
@@ -115,18 +117,15 @@ export const EffectEditorPage = () => {
 
   const toggle = (tag: Tag) => {
     if (tag === "ambush") {
-      if (ambush)
-        setAbilities((list) => {
-          const rest = list.filter(
-            (_, i) => !isAmbush(readings[i]?.readings[0]?.tree),
-          );
-          return rest.length > 0 ? rest : [{ key: keys.current++, text: "" }];
-        });
-      else
-        setAbilities((list) => [
-          ...list.filter((a) => a.text.trim() !== ""),
-          { key: keys.current++, text: AMBUSH },
-        ]);
+      // From the abilities as shown (their readings are this render's).
+      if (ambush) {
+        const rest = abilities.filter((_, i) => !isAmbush(readings[i]?.readings[0]?.tree));
+        setAbilities(rest.length > 0 ? rest : [{ key: keys.current++, text: "" }]);
+      } else {
+        const last = abilities.at(-1);
+        const kept = last && last.text.trim() === "" ? abilities.slice(0, -1) : abilities;
+        setAbilities([...kept, { key: keys.current++, text: AMBUSH }]);
+      }
       return;
     }
     setTags((t) => ({ ...t, [tag]: !t[tag] }));
@@ -180,9 +179,20 @@ export const EffectEditorPage = () => {
     );
 
   const copy = async () => {
-    await navigator.clipboard.writeText(JSON.stringify(fields, null, 2));
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(fields, null, 2));
+      setCopied("copied");
+    } catch {
+      // No clipboard (a page over plain http): the JSON is there to select.
+      setCopied("failed");
+    }
+    setTimeout(() => setCopied(""), 2000);
+  };
+
+  const chooseKind = (next: Kind) => {
+    setKind(next);
+    // Tags of another kind of card don't come back unseen.
+    setTags((t) => Object.fromEntries(Object.entries(t).filter(([tag]) => TAGS.some((d) => d.tag === tag && d.kinds.includes(next)))));
   };
 
   return (
@@ -195,7 +205,9 @@ export const EffectEditorPage = () => {
             or press <Key>Ctrl</Key>+<Key>Space</Key>, to see what can come
             next: <Key>↑</Key> <Key>↓</Key> to choose, <Key>Enter</Key> or{" "}
             <Key>Tab</Key> to write it, <Key>Esc</Key> to close. Once written,
-            type over its number, then <Key>Tab</Key> to go on.
+            type over its number, then <Key>Tab</Key> to go on.{" "}
+            <Key>Shift</Key>+<Key>Enter</Key> starts a new line.
+            Saved as written on cards.
           </p>
         </header>
 
@@ -207,7 +219,8 @@ export const EffectEditorPage = () => {
                 key={k.kind}
                 type="button"
                 title={k.about}
-                onClick={() => setKind(k.kind)}
+                aria-pressed={k.kind === kind}
+                onClick={() => chooseKind(k.kind)}
                 className={cn(
                   "cursor-pointer rounded-md px-3 py-1.5 text-sm transition-colors",
                   k.kind === kind
@@ -280,13 +293,14 @@ export const EffectEditorPage = () => {
                     kind={kindOf(i)}
                     onChange={(text) => setText(i, text)}
                     invalidFrom={readings[i]!.stop}
-                    autoFocus={i === abilities.length - 1 && i > 0}
+                    autoFocus={a.key === added.current}
                   />
                 </div>
                 {abilities.length > 1 && (
                   <button
                     type="button"
                     title="Remove this ability"
+                    aria-label="Remove this ability"
                     onClick={() =>
                       setAbilities((list) => list.filter((_, j) => j !== i))
                     }
@@ -304,9 +318,10 @@ export const EffectEditorPage = () => {
           ))}
           <button
             type="button"
-            onClick={() =>
-              setAbilities((list) => [...list, { key: keys.current++, text: "" }])
-            }
+            onClick={() => {
+              added.current = keys.current;
+              setAbilities((list) => [...list, { key: keys.current++, text: "" }]);
+            }}
             className="self-start cursor-pointer rounded-md bg-taupe-700 px-3 py-1.5 text-sm hover:bg-taupe-600">
             + Add an ability
           </button>
@@ -350,7 +365,7 @@ export const EffectEditorPage = () => {
               type="button"
               onClick={copy}
               className="ml-auto cursor-pointer rounded-md bg-taupe-700 px-3 py-1 text-sm hover:bg-taupe-600">
-              {copied ? "Copied" : "Copy"}
+              {copied === "copied" ? "Copied" : copied === "failed" ? "Select and copy it" : "Copy"}
             </button>
           </div>
           <pre className="overflow-x-auto rounded-md bg-taupe-900 p-3 text-xs whitespace-pre-wrap text-taupe-100">
@@ -407,9 +422,9 @@ const Status = ({
   if (best.issues.length > 0)
     return (
       <div className="flex flex-col gap-0.5 text-sm">
-        {best.issues.map((issue, i) => (
-          <p key={i} className="text-red-300">
-            {issue.message}
+        {[...new Set(best.issues.map((issue) => issue.message))].map((message) => (
+          <p key={message} className="text-red-300">
+            {message}
           </p>
         ))}
       </div>

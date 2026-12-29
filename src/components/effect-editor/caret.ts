@@ -34,6 +34,9 @@ export function caretPosition(
   const copy = document.createElement("div");
   for (const property of LAYOUT) copy.style[property] = style[property];
   Object.assign(copy.style, {
+    // The widths of a border count only with a style.
+    borderStyle: "solid",
+    borderColor: "transparent",
     position: "absolute",
     visibility: "hidden",
     top: "0",
@@ -45,7 +48,7 @@ export function caretPosition(
   copy.textContent = area.value.slice(0, position);
   const mark = document.createElement("span");
   // Something to measure, also at the end of the text.
-  mark.textContent = area.value.slice(position) || ".";
+  mark.textContent = area.value.slice(position) || "\u200b";
   copy.appendChild(mark);
   document.body.appendChild(copy);
   const height =

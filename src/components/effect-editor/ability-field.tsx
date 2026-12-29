@@ -67,6 +67,8 @@ export const AbilityField = ({
   } | null>(null);
   const select = useRef<[number, number] | null>(null);
   const stops = useRef<Stops | null>(null);
+  // Focus from a click: the start of an empty ability is shown then, not when Tab goes through.
+  const pointer = useRef(false);
 
   const cursor = selection[1];
   const visible = open && focused && selection[0] === selection[1];
@@ -81,7 +83,7 @@ export const AbilityField = ({
     const el = area.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${el.scrollHeight + 2}px`;
+    el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
     if (select.current) {
       el.setSelectionRange(...select.current);
       setSelection(select.current);
@@ -116,8 +118,10 @@ export const AbilityField = ({
   };
 
   const insert = (s: Suggestion) => {
-    const next = text.slice(0, s.from) + s.insert + text.slice(cursor);
-    const end = s.from + s.insert.length;
+    // Before a space already there: without its own (no "you may  loot 1").
+    const written = /^\s/.test(text.slice(cursor)) ? s.insert.replace(/ $/, "") : s.insert;
+    const next = text.slice(0, s.from) + written + text.slice(cursor);
+    const end = s.from + written.length;
     const numbers = s.numbers.map(
       ([a, b]) => [s.from + a, s.from + b] as [number, number],
     );
@@ -133,6 +137,12 @@ export const AbilityField = ({
       select.current = [end, end];
       stops.current = null;
       setOpen(true);
+    }
+    if (next === text) {
+      // The same text: no new render puts the selection back.
+      area.current?.setSelectionRange(...select.current);
+      setSelection(select.current);
+      select.current = null;
     }
     onChange(next);
   };
@@ -154,6 +164,13 @@ export const AbilityField = ({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    if (["ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"].includes(e.key)) {
+      // The caret moves away: what was suggested was for where it was.
+      setOpen(false);
+      stops.current = null;
+      return;
+    }
     if (e.key === " " && e.ctrlKey) {
       e.preventDefault();
       setOpen(true);
@@ -171,16 +188,19 @@ export const AbilityField = ({
         setActive((a) => (a - 1 + count) % count);
         return;
       }
-      if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+      if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey) {
         e.preventDefault();
         const chosen = suggestions[active];
         if (chosen) insert(chosen);
         return;
       }
     }
-    if (e.key === "Escape" && visible) {
-      e.preventDefault();
-      setOpen(false);
+    if (e.key === "Escape") {
+      stops.current = null;
+      if (visible) {
+        e.preventDefault();
+        setOpen(false);
+      }
       return;
     }
     if (e.key === "Tab" && !e.shiftKey && stops.current && nextStop())
@@ -198,16 +218,23 @@ export const AbilityField = ({
         autoFocus={autoFocus}
         spellCheck={false}
         placeholder="Type an ability, or press Ctrl+Space"
+        aria-label="Ability"
+        aria-expanded={visible}
+        aria-autocomplete="list"
         className={cn(
-          "block w-full resize-none overflow-hidden rounded-md border-2 bg-taupe-900 px-3 py-2 font-mono text-sm leading-6 text-white outline-none placeholder:text-taupe-400 focus:border-taupe-300",
-          invalidFrom !== undefined && text.trim() !== ""
+          "block w-full resize-none overflow-hidden rounded-md border-2 bg-taupe-900 px-3 py-2 font-mono text-sm leading-6 text-white outline-none placeholder:text-taupe-400",
+          // Red where the text stops being the catalogue's, amber while it is only unfinished.
+          invalidFrom !== undefined && text.slice(invalidFrom).trim() !== ""
             ? "border-red-400/70"
-            : "border-taupe-600",
+            : invalidFrom !== undefined && text.trim() !== ""
+              ? "border-amber-300/50"
+              : "border-taupe-600 focus:border-taupe-300",
         )}
         onChange={(e) => {
           const el = e.currentTarget;
           setSelection([el.selectionStart, el.selectionEnd]);
-          setOpen(atLineEnd(el.value, el.selectionEnd));
+          // Typing over an inserted number: Tab still goes to the next one.
+          setOpen(!stops.current && atLineEnd(el.value, el.selectionEnd));
           onChange(el.value);
         }}
         onSelect={readSelection}
@@ -215,15 +242,27 @@ export const AbilityField = ({
         onFocus={() => {
           setFocused(true);
           readSelection();
-          if (text.trim() === "") setOpen(true);
+          if (pointer.current && text.trim() === "") setOpen(true);
+          pointer.current = false;
         }}
-        onBlur={() => setFocused(false)}
-        onMouseDown={() => setOpen(false)}
+        onBlur={() => {
+          setFocused(false);
+          setOpen(false);
+          stops.current = null;
+        }}
+        onMouseDown={() => {
+          pointer.current = true;
+          setOpen(false);
+          stops.current = null;
+        }}
       />
       {visible && place && (
         <div
           ref={menu}
-          className="absolute z-10 max-h-80 overflow-y-auto rounded-md border border-taupe-500 bg-taupe-700 text-sm shadow-2xl shadow-black/50"
+          role="listbox"
+          // A click in the list keeps the focus in the text.
+          onMouseDown={(e) => e.preventDefault()}
+          className="absolute z-10 max-h-80 scroll-pb-10 overflow-y-auto rounded-md border border-taupe-500 bg-taupe-700 text-sm shadow-2xl shadow-black/50"
           style={{ top: place.top, left: place.left, width: place.width }}>
           {suggestions.length === 0 ? (
             <p className="px-3 py-2 text-taupe-300">
@@ -239,15 +278,17 @@ export const AbilityField = ({
                 )}
                 <div
                   data-index={i}
+                  role="option"
+                  aria-selected={i === active}
                   className={cn(
                     "cursor-pointer px-3 py-1.5",
-                    i === active && "bg-taupe-500",
+                    i === active && "bg-taupe-600",
                   )}
                   onMouseDown={(e) => {
                     e.preventDefault();
                     insert(s);
                   }}
-                  onMouseEnter={() => setActive(i)}>
+                  onMouseMove={() => setActive(i)}>
                   <div className="flex items-baseline gap-2">
                     <span
                       className={cn(
