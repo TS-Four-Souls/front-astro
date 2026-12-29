@@ -23,6 +23,8 @@ import { useTooltip, type Tooltip } from "../board/use-tooltip";
 import { Button } from "../button";
 import { DeckConfigPopup, type DeckTypes } from "./deck-config-popup";
 import { CustomSetsPanel, MissingCustomSetsDialog } from "./custom-sets-panel";
+import { CustomSetIcon } from "./custom-set-icon";
+import { useCustomSets } from "@/utils/customCards";
 import { useLanguageContext } from "../contexts/language-context";
 import { Lock } from "@/icons/lock";
 import React from "react";
@@ -42,6 +44,8 @@ export const StartStep = ({ room }: StartStepProps) => {
   const loadGameInputRef = useRef<HTMLInputElement>(null);
   const loadParametersInputRef = useRef<HTMLInputElement>(null);
   const [deckPilePopup, setDeckPilePopup] = useState<DeckTypes | null>(null);
+  // The room's custom sets: toggled beside the official sets.
+  const customSets = useCustomSets();
   // A save whose custom sets the room doesn't have, waiting for the host's choice.
   const [missingCustomSets, setMissingCustomSets] = useState<{
     logs: string;
@@ -903,6 +907,44 @@ export const StartStep = ({ room }: StartStepProps) => {
                 />
               </>
             )}
+            {customSets.map((set) => (
+              <BooleanInput
+                key={set.summary.id}
+                value={set.summary.enabled}
+                label={
+                  <>
+                    <CustomSetIcon
+                      name={set.summary.name}
+                      className={cn(
+                        "size-7",
+                        set.summary.enabled ? "text-taupe-900" : "text-space/40",
+                      )}
+                    />
+                    <span className="sr-only">{set.summary.name}</span>
+                  </>
+                }
+                tooltip={{
+                  title: set.summary.name,
+                  content: `Custom set: ${set.summary.cardCount} card${set.summary.cardCount === 1 ? "" : "s"}${set.summary.author ? `, by ${set.summary.author}` : ""}. Choose how many of each card go in the decks by clicking a deck.`,
+                  enabled: true,
+                }}
+                onChange={(enabled) =>
+                  socket.emit(
+                    "setCustomSetEnabled",
+                    { setId: set.summary.id, enabled },
+                    (response) => {
+                      if (response.status !== 200)
+                        toast(
+                          "error",
+                          "Custom set",
+                          translateError(response.error),
+                        );
+                    },
+                  )
+                }
+                disabled={!isHost || isSpectator}
+              />
+            ))}
             {gameParameters.decksConfig.nbPlayerCardRestriction && (
               <>
                 <BooleanInput

@@ -14,6 +14,13 @@ import { type Room } from "@/shared/api";
 import type { TranslationKeys } from "translations";
 import { Selector } from "../selector";
 import { PlayerRestriction } from "@/icons/player-restriction";
+import { customCardSearchText, useCustomCardsVersion, useCustomSets } from "@/utils/customCards";
+import { CUSTOM_SLUG_PREFIX } from "@/shared/customCards";
+import { CustomSetIcon } from "./custom-set-icon";
+
+/** A card's text for the search and the filters: official cards have theirs generated, custom cards get theirs from the server. */
+const searchText = (slug: string) =>
+  cardJsonContentForAdvancedSearch[slug] ?? customCardSearchText(slug) ?? "";
 
 export type DeckTypes =
   | "monster"
@@ -103,6 +110,22 @@ export const DeckConfigPopup = ({
     }));
   };
 
+  // The room's custom sets that have cards in this deck, filtered like the official sets (by their slugs' prefix).
+  const roomCustomSets = useCustomSets();
+  // Changes when a set is toggled or a catalogue arrives (the sets are updated in place).
+  const customCardsVersion = useCustomCardsVersion();
+  const customSets = useMemo(
+    () =>
+      roomCustomSets
+        .filter((set) => set.summary.enabled)
+        .map((set) => ({ set, prefix: `${CUSTOM_SLUG_PREFIX}${set.summary.id}-` }))
+        .filter(({ prefix }) => cards.some((card) => card.slug.startsWith(prefix))),
+    [roomCustomSets, cards, customCardsVersion],
+  );
+  const [customSetFilters, setCustomSetFilters] = useState<Record<string, boolean>>({});
+  const switchCustomSetFilter = (prefix: string) =>
+    setCustomSetFilters((current) => ({ ...current, [prefix]: !current[prefix] }));
+
   const switchCustomFilter = (filter: CustomFilterName) => {
     setCustomFilters((currentFilters) => ({
       ...currentFilters,
@@ -113,9 +136,14 @@ export const DeckConfigPopup = ({
   const filteredCards = useMemo(() => {
     const searchCleaned = search.trim().toLowerCase();
 
-    const selectedExtensions = (
-      Object.keys(extensionsAvailable) as ExtensionName[]
-    ).filter((extension) => extensionFilters[extension]);
+    const selectedExtensions: string[] = [
+      ...(Object.keys(extensionsAvailable) as ExtensionName[]).filter(
+        (extension) => extensionFilters[extension],
+      ),
+      ...customSets
+        .map(({ prefix }) => prefix)
+        .filter((prefix) => customSetFilters[prefix]),
+    ];
     const selectedCustomFilters = Object.keys(customFilters).filter(
       (filter) => customFilters[filter as CustomFilterName],
     );
@@ -124,7 +152,7 @@ export const DeckConfigPopup = ({
       let payload =
         option.slug === "random"
           ? ""
-          : ts(option.nameKey) + cardJsonContentForAdvancedSearch[option.slug];
+          : ts(option.nameKey) + searchText(option.slug);
       if (
         "eternal" in option &&
         typeof option.eternal === "string" &&
@@ -132,7 +160,7 @@ export const DeckConfigPopup = ({
       ) {
         payload +=
           ts({ key: "cardNames." + option.eternal }) +
-          cardJsonContentForAdvancedSearch[option.eternal];
+          searchText(option.eternal);
       }
 
       const matchesExtension =
@@ -167,7 +195,10 @@ export const DeckConfigPopup = ({
     });
   }, [
     cards,
+    customCardsVersion,
     customFilters,
+    customSets,
+    customSetFilters,
     extensionFilters,
     search,
     soulFilter,
@@ -181,7 +212,7 @@ export const DeckConfigPopup = ({
       let payload =
         card.slug === "random"
           ? ""
-          : ts(card.nameKey) + cardJsonContentForAdvancedSearch[card.slug];
+          : ts(card.nameKey) + searchText(card.slug);
       if (
         "eternal" in card &&
         typeof card.eternal === "string" &&
@@ -189,7 +220,7 @@ export const DeckConfigPopup = ({
       ) {
         payload +=
           ts({ key: "cardNames." + card.eternal }) +
-          cardJsonContentForAdvancedSearch[card.eternal];
+          searchText(card.eternal);
       }
       for (const tag of payload.matchAll(/:[a-z][a-z]+\b/g)) {
         if ("roll".includes(tag[0].slice(1))) continue;
@@ -199,7 +230,7 @@ export const DeckConfigPopup = ({
     }
     if (tagFilter !== undefined) tags.add(tagFilter);
     return [...tags];
-  }, [cards, tagFilter, ts]);
+  }, [cards, tagFilter, ts, customCardsVersion]);
   function onModifyAll(toAdd: number) {
     return () => {
       socket.emit(
@@ -317,6 +348,20 @@ export const DeckConfigPopup = ({
                 active={extensionFilters["rwz-"]}
               />
             )}
+            {customSets.map(({ set, prefix }) => (
+              <Button
+                key={prefix}
+                onClick={() => switchCustomSetFilter(prefix)}
+                label={
+                  <>
+                    <CustomSetIcon name={set.summary.name} className="size-5" />
+                    <span className="sr-only">{set.summary.name}</span>
+                  </>
+                }
+                active={customSetFilters[prefix] === true}
+                tooltip={{ title: set.summary.name, content: "Only this custom set's cards.", enabled: true }}
+              />
+            ))}
           </div>
           <Button
             onClick={() => switchCustomFilter("minimumPlayers: 3")}

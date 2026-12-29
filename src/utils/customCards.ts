@@ -102,6 +102,11 @@ function findCard(slug: string): { set: LoadedCustomSet; card: CustomCatalogueCa
   return set && card ? { set, card, cardId: parsed.cardId } : undefined;
 }
 
+/** A custom card's text for the deck window's search and filters, as official cards have theirs. */
+export function customCardSearchText(slug: string): string | undefined {
+  return findCard(slug)?.card.search;
+}
+
 /** Name of a custom card in the viewer's language, or in English. Undefined if it isn't a loaded custom card. */
 export function customCardName(slug: string, language: string): string | undefined {
   const found = findCard(slug);
