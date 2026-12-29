@@ -3,6 +3,7 @@ import { suggest, type Suggestion } from "@/shared/effectEditor";
 import { cn } from "@/utils/cn";
 import {
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -14,6 +15,8 @@ import { caretPosition } from "./caret";
 /** The most suggestions listed at once: the rest come as more is typed. */
 const SHOWN = 150;
 const MENU_WIDTH = 448;
+/** How long the count of suggestions waits to be read out: once typing pauses, not at each key. */
+const SAY_AFTER = 600;
 
 const ROLE: Record<Suggestion["role"], string> = {
   effect: "effect",
@@ -27,6 +30,29 @@ const ROLE: Record<Suggestion["role"], string> = {
 const atLineEnd = (text: string, position: number) =>
   /^[ \t]*(\n|$)/.test(text.slice(position));
 
+/** Tall enough for all its lines: it has no scrollbar. */
+const grow = (el: HTMLTextAreaElement) => {
+  el.style.height = "auto";
+  el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
+};
+
+/** Writes over a part of the text as typing does, so that Ctrl+Z takes it back. False where the browser can't. */
+const typeOver = (
+  el: HTMLTextAreaElement,
+  from: number,
+  to: number,
+  text: string,
+): boolean => {
+  if (typeof document.execCommand !== "function") return false;
+  el.focus();
+  el.setSelectionRange(from, to);
+  try {
+    return document.execCommand("insertText", false, text);
+  } catch {
+    return false;
+  }
+};
+
 interface AbilityFieldProps {
   text: string;
   /** The kind of card the ability is read as. */
@@ -35,6 +61,10 @@ interface AbilityFieldProps {
   /** Where the text stops being one of the catalogue's, to underline from there. */
   invalidFrom?: number;
   autoFocus?: boolean;
+  /** The textarea's id, for the label that names it ("Ability" without one). */
+  id?: string;
+  /** The id of what says how the ability reads. */
+  describedBy?: string;
 }
 
 /** Where to go with Tab after a suggestion with numbers is inserted: its next numbers, then its end. */
@@ -50,9 +80,14 @@ export const AbilityField = ({
   onChange,
   invalidFrom,
   autoFocus,
+  id,
+  describedBy,
 }: AbilityFieldProps) => {
   const area = useRef<HTMLTextAreaElement>(null);
   const menu = useRef<HTMLDivElement>(null);
+  const listId = useId();
+  const optionId = (i: number) => `${listId}-${i}`;
+  const aboutId = `${listId}-about`;
   const [selection, setSelection] = useState<[number, number]>([
     text.length,
     text.length,
@@ -65,25 +100,35 @@ export const AbilityField = ({
     left: number;
     width: number;
   } | null>(null);
+  /** The textarea's width: its lines wrap anew when it changes. */
+  const [width, setWidth] = useState(0);
+  /** What the live region reads out: how many suggestions there are. */
+  const [said, setSaid] = useState("");
   const select = useRef<[number, number] | null>(null);
   const stops = useRef<Stops | null>(null);
   // Focus from a click: the start of an empty ability is shown then, not when Tab goes through.
   const pointer = useRef(false);
+  // A suggestion going in through the browser's editing: insert() has set what follows.
+  const inserting = useRef(false);
 
   const cursor = selection[1];
   const visible = open && focused && selection[0] === selection[1];
-  const suggestions = useMemo(
-    () => (visible ? suggest(text, cursor, kind).slice(0, SHOWN) : []),
+  const found = useMemo(
+    () => (visible ? suggest(text, cursor, kind) : []),
     [visible, text, cursor, kind],
   );
+  const suggestions = useMemo(() => found.slice(0, SHOWN), [found]);
   const firstMisfit = suggestions.findIndex((s) => s.issue !== undefined);
+  /** The menu is drawn, with options in it or with a word that there are none. */
+  const shown = visible && place !== null;
+  const listed = shown && suggestions.length > 0;
+  const chosen = listed ? suggestions[active] : undefined;
 
   // The selection to put back once the new text is in the textarea.
   useLayoutEffect(() => {
     const el = area.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
+    grow(el);
     if (select.current) {
       el.setSelectionRange(...select.current);
       setSelection(select.current);
@@ -91,18 +136,34 @@ export const AbilityField = ({
     }
   }, [text]);
 
+  // Narrower or wider, the text wraps on more or fewer lines.
+  useLayoutEffect(() => {
+    if (area.current && width > 0) grow(area.current);
+  }, [width]);
+
   useLayoutEffect(() => {
     const el = area.current;
     if (!visible || !el) return setPlace(null);
     const at = caretPosition(el, cursor);
-    const width = el.parentElement?.clientWidth ?? el.clientWidth;
-    const menuWidth = Math.min(MENU_WIDTH, width);
+    const room = el.parentElement?.clientWidth ?? el.clientWidth;
+    const menuWidth = Math.min(MENU_WIDTH, room);
     setPlace({
       top: el.offsetTop + at.top + at.height + 4,
-      left: Math.max(0, Math.min(el.offsetLeft + at.left, width - menuWidth)),
+      left: Math.max(0, Math.min(el.offsetLeft + at.left, room - menuWidth)),
       width: menuWidth,
     });
-  }, [visible, cursor, text]);
+  }, [visible, cursor, text, width]);
+
+  useEffect(() => {
+    const el = area.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    // Only its width counts: its height is the one grow() sets, and the same width changes nothing.
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setWidth(entry.contentRect.width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => setActive(0), [suggestions]);
 
@@ -112,9 +173,44 @@ export const AbilityField = ({
       ?.scrollIntoView({ block: "nearest" });
   }, [active]);
 
+  // Read out once the count settles; emptied when the menu closes, so that it is read again when it opens.
+  const many = shown ? suggestions.length : -1;
+  const total = found.length;
+  useEffect(() => {
+    if (many < 0) return setSaid("");
+    const timer = setTimeout(
+      () =>
+        setSaid(
+          many === 0
+            ? "No suggestions: nothing in the catalogue goes on from here."
+            : total > many
+              ? `${total} suggestions, the first ${many} listed`
+              : `${many} suggestion${many === 1 ? "" : "s"}`,
+        ),
+      SAY_AFTER,
+    );
+    return () => clearTimeout(timer);
+  }, [many, total]);
+
   const readSelection = () => {
     const el = area.current;
     if (el) setSelection([el.selectionStart, el.selectionEnd]);
+  };
+
+  /** Opens the list at the caret: at the end of what is selected, at the end of the text if the field had no focus. */
+  const openHere = () => {
+    const el = area.current;
+    if (!el) return;
+    let at =
+      el.selectionDirection === "backward" ? el.selectionStart : el.selectionEnd;
+    if (document.activeElement !== el) {
+      el.focus();
+      at = el.value.length;
+    }
+    el.setSelectionRange(at, at);
+    setSelection([at, at]);
+    stops.current = null;
+    setOpen(true);
   };
 
   const insert = (s: Suggestion) => {
@@ -138,13 +234,21 @@ export const AbilityField = ({
       stops.current = null;
       setOpen(true);
     }
+    const el = area.current;
     if (next === text) {
       // The same text: no new render puts the selection back.
-      area.current?.setSelectionRange(...select.current);
+      el?.setSelectionRange(...select.current);
       setSelection(select.current);
       select.current = null;
+      return;
     }
-    onChange(next);
+    // As if typed, for Ctrl+Z: its input event passes the text on, and the new render puts the selection back.
+    inserting.current = true;
+    const typed = el !== null && typeOver(el, s.from, cursor, written);
+    // The input event clears it once the text is passed on.
+    const passed = !inserting.current;
+    inserting.current = false;
+    if (!typed || !passed || el.value !== next) onChange(next);
   };
 
   const nextStop = () => {
@@ -165,6 +269,17 @@ export const AbilityField = ({
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
+    if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      // The combobox keys: Alt+↓ opens the list (Ctrl+Space never reaches a page on a Mac), Alt+↑ closes it.
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        openHere();
+      } else if (visible) {
+        e.preventDefault();
+        setOpen(false);
+      }
+      return;
+    }
     if (["ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"].includes(e.key)) {
       // The caret moves away: what was suggested was for where it was.
       setOpen(false);
@@ -173,7 +288,7 @@ export const AbilityField = ({
     }
     if (e.key === " " && e.ctrlKey) {
       e.preventDefault();
-      setOpen(true);
+      openHere();
       return;
     }
     if (visible && suggestions.length > 0) {
@@ -207,31 +322,46 @@ export const AbilityField = ({
       e.preventDefault();
   };
 
-  const chosen = visible ? suggestions[active] : undefined;
+  // Red where the text stops being the catalogue's, amber while it is only unfinished.
+  const wrong = invalidFrom !== undefined && text.slice(invalidFrom).trim() !== "";
+  const unfinished = invalidFrom !== undefined && text.trim() !== "";
 
   return (
     <div className="relative">
       <textarea
         ref={area}
+        id={id}
         value={text}
         rows={1}
         autoFocus={autoFocus}
         spellCheck={false}
-        placeholder="Type an ability, or press Ctrl+Space"
-        aria-label="Ability"
-        aria-expanded={visible}
+        placeholder="Type an ability, or press Ctrl+Space or Alt+↓"
+        aria-label={id === undefined ? "Ability" : undefined}
+        aria-describedby={describedBy}
+        aria-invalid={wrong || undefined}
+        // A textarea keeps its textbox role: no aria-expanded on it (the ▾ button has it), a popup it may have.
+        aria-haspopup="listbox"
         aria-autocomplete="list"
+        aria-controls={listed ? listId : undefined}
+        aria-activedescendant={chosen ? optionId(active) : undefined}
         className={cn(
-          "block w-full resize-none overflow-hidden rounded-md border-2 bg-taupe-900 px-3 py-2 font-mono text-sm leading-6 text-white outline-none placeholder:text-taupe-400",
-          // Red where the text stops being the catalogue's, amber while it is only unfinished.
-          invalidFrom !== undefined && text.slice(invalidFrom).trim() !== ""
+          "block w-full resize-none overflow-hidden rounded-md border-2 bg-taupe-900 py-2 pr-10 pl-3 font-mono text-sm leading-6 text-white outline-none placeholder:text-taupe-400",
+          wrong
             ? "border-red-400/70"
-            : invalidFrom !== undefined && text.trim() !== ""
+            : unfinished
               ? "border-amber-300/50"
               : "border-taupe-600 focus:border-taupe-300",
         )}
         onChange={(e) => {
           const el = e.currentTarget;
+          if (inserting.current) {
+            inserting.current = false;
+            onChange(el.value);
+            return;
+          }
+          const how = (e.nativeEvent as InputEvent).inputType;
+          // Undone or redone: the numbers Tab was to go through are no longer there.
+          if (how === "historyUndo" || how === "historyRedo") stops.current = null;
           setSelection([el.selectionStart, el.selectionEnd]);
           // Typing over an inserted number: Tab still goes to the next one.
           setOpen(!stops.current && atLineEnd(el.value, el.selectionEnd));
@@ -256,10 +386,23 @@ export const AbilityField = ({
           stops.current = null;
         }}
       />
+      <button
+        type="button"
+        // Out of the Tab order, as in the ARIA combobox pattern: the keys open the list from the text.
+        tabIndex={-1}
+        aria-label="Suggestions"
+        aria-expanded={shown}
+        aria-controls={listed ? listId : undefined}
+        title="Show what can come next (Ctrl+Space or Alt+↓)"
+        // The focus stays in the text, with its caret.
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => (visible ? setOpen(false) : openHere())}
+        className="absolute top-2 right-2 flex size-7 cursor-pointer items-center justify-center rounded text-taupe-300 hover:bg-taupe-700 hover:text-white">
+        <span aria-hidden="true">▾</span>
+      </button>
       {visible && place && (
         <div
           ref={menu}
-          role="listbox"
           // A click in the list keeps the focus in the text.
           onMouseDown={(e) => e.preventDefault()}
           className="absolute z-10 max-h-80 scroll-pb-10 overflow-y-auto rounded-md border border-taupe-500 bg-taupe-700 text-sm shadow-2xl shadow-black/50"
@@ -269,57 +412,70 @@ export const AbilityField = ({
               Nothing in the catalogue goes on from here.
             </p>
           ) : (
-            suggestions.map((s, i) => (
-              <div key={`${s.from}|${s.role}|${s.label}`}>
-                {i === firstMisfit && (
-                  <p className="border-t border-taupe-500 px-3 pt-2 pb-1 text-xs text-taupe-300 uppercase">
-                    Doesn't fit here
-                  </p>
-                )}
-                <div
-                  data-index={i}
-                  role="option"
-                  aria-selected={i === active}
-                  className={cn(
-                    "cursor-pointer px-3 py-1.5",
-                    i === active && "bg-taupe-600",
+            <div id={listId} role="listbox" aria-label="Suggestions">
+              {suggestions.map((s, i) => (
+                <div key={`${s.from}|${s.role}|${s.label}`}>
+                  {i === firstMisfit && (
+                    // Only seen: each of these options says why it doesn't fit once it is the active one.
+                    <p
+                      aria-hidden="true"
+                      className="border-t border-taupe-500 px-3 pt-2 pb-1 text-xs text-taupe-300 uppercase">
+                      Doesn't fit here
+                    </p>
                   )}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    insert(s);
-                  }}
-                  onMouseMove={() => setActive(i)}>
-                  <div className="flex items-baseline gap-2">
-                    <span
-                      className={cn(
-                        "flex-1 font-mono break-words whitespace-pre-wrap",
-                        s.issue && "text-taupe-300",
-                      )}>
-                      <Written
-                        suggestion={s}
-                        typed={
-                          s.search
-                            ? [0, 0]
-                            : typedPart(s, text.slice(s.from, cursor))
-                        }
-                      />
-                    </span>
-                    <span className="shrink-0 text-xs text-taupe-300">
-                      {s.role === "effect" || s.role === "logic"
-                        ? s.detail
-                        : ROLE[s.role]}
-                      {s.official > 0 && ` · ${s.official}×`}
-                    </span>
+                  <div
+                    id={optionId(i)}
+                    data-index={i}
+                    role="option"
+                    aria-selected={i === active}
+                    aria-describedby={
+                      i === active && chosen && chosen.role !== "logic"
+                        ? aboutId
+                        : undefined
+                    }
+                    className={cn(
+                      "cursor-pointer px-3 py-1.5",
+                      i === active && "bg-taupe-600",
+                    )}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      insert(s);
+                    }}
+                    onMouseMove={() => setActive(i)}>
+                    <div className="flex items-baseline gap-2">
+                      <span
+                        className={cn(
+                          "flex-1 font-mono break-words whitespace-pre-wrap",
+                          s.issue && "text-taupe-300",
+                        )}>
+                        <Written
+                          suggestion={s}
+                          typed={
+                            s.search
+                              ? [0, 0]
+                              : typedPart(s, text.slice(s.from, cursor))
+                          }
+                        />
+                      </span>
+                      <span className="shrink-0 text-xs text-taupe-300">
+                        {s.role === "effect" || s.role === "logic"
+                          ? s.detail
+                          : ROLE[s.role]}
+                        {s.official > 0 && ` · ${s.official}×`}
+                      </span>
+                    </div>
+                    {s.issue && i === active && (
+                      <p className="mt-0.5 text-xs text-red-300">{s.issue}</p>
+                    )}
                   </div>
-                  {s.issue && i === active && (
-                    <p className="mt-0.5 text-xs text-red-300">{s.issue}</p>
-                  )}
                 </div>
-              </div>
-            ))
+              ))}
+            </div>
           )}
           {chosen && chosen.role !== "logic" && (
-            <p className="sticky bottom-0 border-t border-taupe-500 bg-taupe-800 px-3 py-1.5 text-xs text-taupe-200">
+            <p
+              id={aboutId}
+              className="sticky bottom-0 border-t border-taupe-500 bg-taupe-800 px-3 py-1.5 text-xs text-taupe-200">
               {chosen.slots && chosen.slots.length > 0
                 ? `Numbers: ${chosen.slots.map(([min, max, what]) => (min === max ? `${min} ${what}` : `${min} to ${max} ${what}`)).join(", ")}. `
                 : ""}
@@ -330,6 +486,9 @@ export const AbilityField = ({
           )}
         </div>
       )}
+      <p role="status" className="sr-only">
+        {said}
+      </p>
     </div>
   );
 };
@@ -376,7 +535,8 @@ const Written = ({
     parts.push(
       piece === "\n" ? (
         <span key={i} className="text-taupe-400">
-          ↵
+          <span aria-hidden="true">↵</span>
+          <span className="sr-only"> new line </span>
         </span>
       ) : (
         <span key={i} className={isTyped(i) ? "font-bold" : undefined}>

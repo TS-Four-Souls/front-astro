@@ -4,9 +4,9 @@ import {
   type CardKind,
   type CatalogueIssue,
 } from "@/shared/effectCatalogue";
-import { readAbility, type AbilityReading } from "@/shared/effectEditor";
+import { readAbility, stopHint, type AbilityReading } from "@/shared/effectEditor";
 import { cn } from "@/utils/cn";
-import { useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { AbilityField } from "./ability-field";
 
 /** The kinds of card to choose from: a trinket is a loot card with its tag. */
@@ -86,6 +86,8 @@ export const EffectEditorPage = () => {
   const keys = useRef(1);
   /** The block "+ Add an ability" added: the one to focus. */
   const added = useRef<number | null>(null);
+  /** For the ids that tie the labels, reasons and messages to their fields. */
+  const ids = useId();
 
   const offered = TAGS.filter((t) => t.kinds.includes(kind));
   const trinket = kind === "loot" && tags.trinket === true;
@@ -107,6 +109,17 @@ export const EffectEditorPage = () => {
   const readings = useMemo(
     () => abilities.map((a, i) => readAbility(a.text, kindOf(i))),
     [abilities, cardKind, entersAsItem],
+  );
+  // Why a text stops being read, where it does: what it needs first, or what could go on there.
+  const hints = useMemo(
+    () =>
+      abilities.map((a, i) => {
+        const r = readings[i]!;
+        return r.readings.length === 0 && r.stop !== undefined
+          ? stopHint(a.text, kindOf(i), r.stop)
+          : undefined;
+      }),
+    [readings],
   );
   const ambush =
     kind === "loot" && readings.some((r) => isAmbush(r.readings[0]?.tree));
@@ -133,10 +146,12 @@ export const EffectEditorPage = () => {
   /** Why a tag can't be set with the others. */
   const blocked = (tag: Tag): string | undefined =>
     tag === "ambush" && trinket
-      ? "A trinket stays in play: it can't also go into a monster slot."
+      ? "a trinket stays in play, so it can't also go into a monster slot."
       : tag === "trinket" && ambush
-        ? "An ambush card goes into a monster slot: it can't also stay in play."
+        ? "an ambush card goes into a monster slot, so it can't also stay in play."
         : undefined;
+  /** Can't be set now: still focusable, so that its reason can be reached. */
+  const stuck = (tag: Tag) => blocked(tag) !== undefined && !on(tag);
 
   const written = abilities
     .map((a, i) => ({ text: a.text, reading: readings[i]!, index: i }))
@@ -152,10 +167,13 @@ export const EffectEditorPage = () => {
   // The tags' rules (customCards.ts), as the server checks them.
   const tagIssues = [
     on("eternal") && kind === "loot" && !trinket && !becomesItem
-      ? "Eternal: only a trinket, or a loot card that becomes an item, is eternal."
+      ? "A loot card can be eternal only as a trinket, or if it becomes an item (\"This becomes an item with …\")."
+      : undefined,
+    on("guppy") && kind === "loot" && !trinket && !becomesItem
+      ? "Guppy counts the items a player has in play: a loot card can be a guppy item only as a trinket, or if it becomes an item."
       : undefined,
     on("eternal") && kind === "event" && !becomesItem
-      ? "Eternal: only an event that becomes an item is eternal."
+      ? "An event can be eternal only if it becomes an item (\"When this enters play, it becomes an item. …\" or \"This becomes an item with …\")."
       : undefined,
   ].filter((m): m is string => m !== undefined);
   const cardIssues = [
@@ -202,12 +220,15 @@ export const EffectEditorPage = () => {
           <h1 className="font-main text-4xl">Effect editor</h1>
           <p className="text-taupe-200">
             Write a card's abilities with what the game knows how to run. Type,
-            or press <Key>Ctrl</Key>+<Key>Space</Key>, to see what can come
-            next: <Key>↑</Key> <Key>↓</Key> to choose, <Key>Enter</Key> or{" "}
-            <Key>Tab</Key> to write it, <Key>Esc</Key> to close. Once written,
-            type over its number, then <Key>Tab</Key> to go on.{" "}
-            <Key>Shift</Key>+<Key>Enter</Key> starts a new line.
-            Saved as written on cards.
+            or press <Key>Ctrl</Key>+<Key>Space</Key> or <Key>Alt</Key>+
+            <Key>↓</Key> (or click <span aria-hidden="true">▾</span>
+            <span className="sr-only">the Suggestions button</span> in the
+            field), to see what can come next: <Key>↑</Key> <Key>↓</Key> to
+            choose, <Key>Enter</Key> or <Key>Tab</Key> to write it,{" "}
+            <Key>Esc</Key> to close. Once written, type over its number, then{" "}
+            <Key>Tab</Key> to go on; <Key>Ctrl</Key>+<Key>Z</Key> takes it
+            back. <Key>Shift</Key>+<Key>Enter</Key> starts a new line. Saved as
+            written on cards.
           </p>
         </header>
 
@@ -243,24 +264,27 @@ export const EffectEditorPage = () => {
             )}
             {offered.map((t) => {
               const set = on(t.tag);
-              const why = blocked(t.tag);
+              const off = stuck(t.tag);
               return (
                 <button
                   key={t.tag}
                   type="button"
                   role="switch"
                   aria-checked={set}
-                  disabled={why !== undefined && !set}
-                  title={why ?? t.about}
-                  onClick={() => toggle(t.tag)}
+                  aria-disabled={off || undefined}
+                  aria-describedby={off ? `${ids}-why-${t.tag}` : undefined}
+                  title={t.about}
+                  onClick={() => {
+                    if (!off) toggle(t.tag);
+                  }}
                   className={cn(
                     "flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm transition-colors",
                     set
                       ? "border-amber-300/70 bg-amber-300/15 text-amber-100"
-                      : "border-taupe-600 text-taupe-200 hover:border-taupe-400",
-                    why !== undefined && !set
+                      : "border-taupe-600 text-taupe-200",
+                    off
                       ? "cursor-not-allowed opacity-40"
-                      : "cursor-pointer",
+                      : "cursor-pointer hover:border-taupe-400",
                   )}>
                   <span
                     className={cn(
@@ -274,6 +298,16 @@ export const EffectEditorPage = () => {
             })}
           </div>
           {offered
+            .filter((t) => stuck(t.tag))
+            .map((t) => (
+              <p
+                key={t.tag}
+                id={`${ids}-why-${t.tag}`}
+                className="text-xs text-taupe-400">
+                {t.label} can't be set: {blocked(t.tag)}
+              </p>
+            ))}
+          {offered
             .filter((t) => on(t.tag))
             .map((t) => (
               <p key={t.tag} className="text-sm text-taupe-300">
@@ -284,38 +318,51 @@ export const EffectEditorPage = () => {
 
         <section className="flex flex-col gap-5">
           <h2 className="text-sm text-taupe-300 uppercase">Abilities</h2>
-          {abilities.map((a, i) => (
-            <div key={a.key} className="flex flex-col gap-1.5">
-              <div className="flex items-start gap-2">
-                <div className="min-w-0 flex-1">
-                  <AbilityField
+          {abilities.map((a, i) => {
+            const field = `${ids}-ability-${a.key}`;
+            return (
+              <div key={a.key} className="flex flex-col gap-1.5">
+                {/* Numbered as the blocks are, empty ones too: the messages below use the same numbers. */}
+                <label htmlFor={field} className="text-xs text-taupe-300">
+                  {abilityName(i)}
+                </label>
+                <div className="flex items-start gap-2">
+                  <div className="min-w-0 flex-1">
+                    <AbilityField
+                      id={field}
+                      describedBy={`${field}-status`}
+                      text={a.text}
+                      kind={kindOf(i)}
+                      onChange={(text) => setText(i, text)}
+                      invalidFrom={readings[i]!.stop}
+                      autoFocus={a.key === added.current}
+                    />
+                  </div>
+                  {abilities.length > 1 && (
+                    <button
+                      type="button"
+                      title={`Remove ${abilityName(i).toLowerCase()}`}
+                      aria-label={`Remove ${abilityName(i).toLowerCase()}`}
+                      onClick={() =>
+                        setAbilities((list) => list.filter((_, j) => j !== i))
+                      }
+                      className="mt-1.5 cursor-pointer rounded-md px-2 py-1 text-taupe-300 hover:bg-taupe-700 hover:text-white">
+                      <span aria-hidden="true">✕</span>
+                    </button>
+                  )}
+                </div>
+                {/* Also the field's description: read with it, not at each key. */}
+                <div id={`${field}-status`} className="empty:hidden">
+                  <Status
                     text={a.text}
-                    kind={kindOf(i)}
-                    onChange={(text) => setText(i, text)}
-                    invalidFrom={readings[i]!.stop}
-                    autoFocus={a.key === added.current}
+                    reading={readings[i]!}
+                    hint={hints[i]}
+                    onUse={(text) => setText(i, text)}
                   />
                 </div>
-                {abilities.length > 1 && (
-                  <button
-                    type="button"
-                    title="Remove this ability"
-                    aria-label="Remove this ability"
-                    onClick={() =>
-                      setAbilities((list) => list.filter((_, j) => j !== i))
-                    }
-                    className="mt-1.5 cursor-pointer rounded-md px-2 py-1 text-taupe-300 hover:bg-taupe-700 hover:text-white">
-                    ✕
-                  </button>
-                )}
               </div>
-              <Status
-                text={a.text}
-                reading={readings[i]!}
-                onUse={(text) => setText(i, text)}
-              />
-            </div>
-          ))}
+            );
+          })}
           <button
             type="button"
             onClick={() => {
@@ -329,13 +376,18 @@ export const EffectEditorPage = () => {
 
         {(cardIssues.length > 0 || soul) && (
           <section className="flex flex-col gap-1 text-sm">
-            {cardIssues.map((issue, i) => (
-              <p key={i} className="text-red-300">
-                {typeof issue.path[0] === "number" &&
-                  `Ability ${written[issue.path[0]]!.index + 1}: `}
-                {issue.message}
-              </p>
-            ))}
+            {cardIssues.map((issue, i) => {
+              const at =
+                typeof issue.path[0] === "number"
+                  ? written[issue.path[0]]
+                  : undefined;
+              return (
+                <p key={i} className="text-red-300">
+                  {at && `${abilityName(at.index)}: `}
+                  {issue.message}
+                </p>
+              );
+            })}
             {soul && (
               <p className="text-taupe-200">
                 "While you control this soul" also needs the monster to be
@@ -377,6 +429,9 @@ export const EffectEditorPage = () => {
   );
 };
 
+/** A block's name, on its label and in the messages about it: by its place among all the blocks. */
+const abilityName = (index: number) => `Ability ${index + 1}`;
+
 const isEntersAsItem = (text: string) =>
   readAbility(text, "event").readings[0]?.tree.kind === "entersAsItem";
 
@@ -390,10 +445,13 @@ const Key = ({ children }: { children: React.ReactNode }) => (
 const Status = ({
   text,
   reading,
+  hint,
   onUse,
 }: {
   text: string;
   reading: AbilityReading;
+  /** Why it stops being read (stopHint). */
+  hint?: string;
   onUse: (text: string) => void;
 }) => {
   if (text.trim() === "") return null;
@@ -403,20 +461,23 @@ const Status = ({
     if (text.slice(stop).trim() === "")
       return (
         <p className="text-sm text-taupe-300">
-          Not finished: press <Key>Ctrl</Key>+<Key>Space</Key> at the end to see
-          what can come next.
+          Not finished: press <Key>Ctrl</Key>+<Key>Space</Key> or{" "}
+          <Key>Alt</Key>+<Key>↓</Key> at the end to see what can come next.
         </p>
       );
     return (
-      <p className="text-sm text-taupe-200">
-        Not in the catalogue from here:{" "}
-        <span className="font-mono whitespace-pre-wrap">
-          {text.slice(Math.max(0, stop - 30), stop)}
-          <span className="bg-red-500/30 text-red-200 underline decoration-red-400 decoration-wavy">
-            {text.slice(stop, stop + 60)}
+      <div className="flex flex-col gap-0.5 text-sm">
+        <p className="text-taupe-200">
+          Not in the catalogue from here:{" "}
+          <span className="font-mono whitespace-pre-wrap">
+            {text.slice(Math.max(0, stop - 30), stop)}
+            <span className="bg-red-500/30 text-red-200 underline decoration-red-400 decoration-wavy">
+              {text.slice(stop, stop + 60)}
+            </span>
           </span>
-        </span>
-      </p>
+        </p>
+        {hint && <p className="text-red-300">{hint}</p>}
+      </div>
     );
   }
   if (best.issues.length > 0)
