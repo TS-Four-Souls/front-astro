@@ -26,18 +26,55 @@ export const CustomSetsPanel = ({ room, canEdit }: { room: Room; canEdit: boolea
   const [rejected, setRejected] = useState<{ file: string; error: string; issues: CustomSetIssue[] } | null>(null);
   const [viewing, setViewing] = useState<LoadedCustomSet | null>(null);
 
+  /** Uploads a set file, and says how it went: a toast, or why it was refused. */
+  async function upload(file: File, name = file.name) {
+    const response = await uploadCustomSet(room.id, file);
+    if (response.status === 200) {
+      toast("success", "Custom set added", "Deck counts were reset to their defaults.");
+    } else {
+      setRejected({ file: name, error: response.error, issues: response.issues ?? [] });
+    }
+  }
+
   async function onFileSelected(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
     setUploading(true);
     setRejected(null);
-    const response = await uploadCustomSet(room.id, file);
+    await upload(file);
     setUploading(false);
-    if (response.status === 200) {
-      toast("success", "Custom set added", "Deck counts were reset to their defaults.");
-    } else {
-      setRejected({ file: file.name, error: response.error, issues: response.issues ?? [] });
+  }
+
+  /** The set the card maker keeps in this browser (same site, IndexedDB), made into a file and uploaded as one. */
+  async function onUploadCardMakerSet() {
+    if (uploading) return; // Button doesn't stop clicks when disabled.
+    setUploading(true);
+    setRejected(null);
+    try {
+      // Loaded only when used: it brings the effect catalogue along.
+      const { loadDraft, draftToArchive } = await import("@/utils/cardMakerDraft");
+      const draft = await loadDraft().catch(() => undefined);
+      if (draft === undefined) {
+        toast("error", "Card maker", "This browser doesn't let the card maker keep a set: export it from the card maker, then add the file.");
+        return;
+      }
+      if (draft === null || draft.cards.length === 0) {
+        toast("error", "Card maker", "The card maker has no set in this browser yet: open the card maker to make one.");
+        return;
+      }
+      const name = `The card maker's set (${draft.name.trim() || draft.id})`;
+      const archive = await draftToArchive(draft);
+      if (!archive.success) {
+        setRejected({ file: name, error: "It isn't finished: fix these problems in the card maker.", issues: archive.issues });
+        return;
+      }
+      await upload(archive.file, name);
+    } catch (error) {
+      console.error("[Custom cards] Could not upload the card maker's set", error);
+      toast("error", "Card maker", "The card maker's set could not be read.");
+    } finally {
+      setUploading(false);
     }
   }
 
@@ -60,17 +97,25 @@ export const CustomSetsPanel = ({ room, canEdit }: { room: Room; canEdit: boolea
       <div className="flex items-center justify-between gap-4">
         <h3 className="font-main text-xl font-bold">Custom cards</h3>
         {canEdit && (
-          <>
+          <div className="flex flex-wrap justify-end gap-2">
             <Button
               label={uploading ? "Uploading…" : "Add a custom set"}
               theme="onSpace"
               disabled={uploading}
               onClick={() => input.current?.click()}
             />
+            <Button label="Upload the card maker's set" theme="onSpace" disabled={uploading} onClick={onUploadCardMakerSet} />
             <input ref={input} type="file" accept={`${CUSTOM_SET_FILE_EXTENSION},.zip`} className="hidden" onChange={onFileSelected} />
-          </>
+          </div>
         )}
       </div>
+      <p className="mt-2 text-sm opacity-80">
+        <a href="/card-maker" target="_blank" rel="noopener" className="underline hover:opacity-100">
+          Open the card maker
+          <span className="sr-only"> (opens in a new tab)</span>
+        </a>{" "}
+        to make your own cards.
+      </p>
 
       {sets.length > 0 && (
         <ul className="mt-4 flex flex-col gap-3">

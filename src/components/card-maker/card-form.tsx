@@ -1,0 +1,576 @@
+/**
+ * The selected card (CUSTOM_CARDS_PLAN.md §5, steps 2 and 3): its id, type and subtype, then only the fields its type
+ * has, its name and quote in each language, its abilities and tags (the effect editor), its images and boxes.
+ * Each problem is shown next to the field it is about (by its path in the manifest).
+ */
+import { A_CARD } from "@/shared/effectCatalogue";
+import {
+  CUSTOM_CARD_LIMITS,
+  customCardSlug,
+  type CustomCardType,
+  type CustomLanguage,
+} from "@/shared/customCards";
+import {
+  CARD_TYPES,
+  LANGUAGE_NAMES,
+  REWARD_KEYS,
+  SUBTYPES,
+  allowedTags,
+  cardIdProblem,
+  editorKind,
+  idFromName,
+  imageKey,
+  issuesAt,
+  orderedLanguages,
+  readCard,
+  renameCard,
+  typeLabel,
+  withType,
+  type Draft,
+  type DraftCard,
+  type DraftImage,
+  type DraftIssue,
+  type DraftReward,
+  type RewardKey,
+  type RewardKind,
+} from "@/utils/cardMaker";
+import { useEffect, useId, useState } from "react";
+import { AbilitiesEditor } from "../effect-editor/abilities-editor";
+import { CardImages } from "./card-images";
+import {
+  FieldGroup,
+  IssueList,
+  NumberField,
+  SelectField,
+  SmallButton,
+  TextField,
+} from "./fields";
+
+const L = CUSTOM_CARD_LIMITS;
+
+/** The fields a problem can be shown next to: any other is shown at the top of the card. */
+const FIELD_PATHS = [
+  "id",
+  "type",
+  "subtype",
+  "count",
+  "minimumPlayers",
+  "eternalCard",
+  "stats",
+  "rewards",
+  "i18n",
+  "effectOutcome",
+  "trinket",
+  "guppy",
+  "eternal",
+  "indomitable",
+  "images",
+  "boxes",
+  "numberBoxes",
+];
+const TAG_PATHS = ["trinket", "guppy", "eternal", "indomitable"];
+
+const REWARD_LABELS: Record<RewardKey, string> = {
+  soul: "Souls",
+  coin: "Cents (¢)",
+  loot: "Loot",
+  treasure: "Treasures",
+};
+const REWARD_KINDS: readonly { value: RewardKind | ""; label: string }[] = [
+  { value: "", label: "None" },
+  { value: "number", label: "A number" },
+  { value: "roll", label: "A die roll" },
+  { value: "counters", label: "One per counter on it" },
+  { value: "allNumber", label: "A number, to every player" },
+  { value: "allRoll", label: "A die roll, to every player" },
+];
+
+export interface CardFormProps {
+  draft: Draft;
+  card: DraftCard;
+  /** The card's problems. */
+  issues: readonly DraftIssue[];
+  onChange: (update: (card: DraftCard) => DraftCard) => void;
+  onDraftChange: (update: (draft: Draft) => Draft) => void;
+  onDuplicate: () => void;
+  onDelete: () => void;
+}
+
+export const CardForm = ({
+  draft,
+  card,
+  issues,
+  onChange,
+  onDraftChange,
+  onDuplicate,
+  onDelete,
+}: CardFormProps) => {
+  const ids = useId();
+  const { analysis, layout, fields } = readCard(card);
+  const languages = orderedLanguages(draft.languages);
+  const name = card.i18n.en?.name.trim() || card.id;
+  const at = (path: string) => issuesAt(issues, path);
+  const other = issues.filter(
+    (issue) =>
+      !FIELD_PATHS.some(
+        (path) => issue.path === path || issue.path.startsWith(`${path}.`),
+      ),
+  );
+
+  // The card's own problems about its abilities and tags, under the editor: those it doesn't say already.
+  const editorMessages = new Set([
+    ...analysis.cardIssues.map((i) => i.message),
+    ...analysis.tagIssues,
+  ]);
+  const abilityIssues = issues.filter(
+    (issue) => !issue.inEditor && !editorMessages.has(issue.message),
+  );
+  const blockMessages = (block: number) =>
+    abilityIssues
+      .filter((issue) => {
+        const match = /^effectOutcome\.(\d+)/.exec(issue.path);
+        return (
+          match !== null && analysis.written[Number(match[1])]?.index === block
+        );
+      })
+      .map((issue) => issue.message);
+  const cardAbilityIssues = abilityIssues.filter(
+    (issue) =>
+      issue.path === "effectOutcome" ||
+      TAG_PATHS.some(
+        (tag) => issue.path === tag || issue.path.startsWith(`${tag}.`),
+      ),
+  );
+
+  const setName = (lang: CustomLanguage, value: string) =>
+    onDraftChange((d) => {
+      const current = d.cards.find((c) => c.uid === card.uid);
+      if (current === undefined) return d;
+      const text = { name: value, quote: current.i18n[lang]?.quote ?? "" };
+      const named = {
+        ...d,
+        cards: d.cards.map((c) =>
+          c.uid === card.uid ? { ...c, i18n: { ...c.i18n, [lang]: text } } : c,
+        ),
+      };
+      // The id follows the English name until it is edited.
+      return lang === "en" && current.idFromName
+        ? renameCard(named, card.uid, idFromName(named, current, value))
+        : named;
+    });
+  const setQuote = (lang: CustomLanguage, quote: string) =>
+    onChange((c) => ({
+      ...c,
+      i18n: { ...c.i18n, [lang]: { name: c.i18n[lang]?.name ?? "", quote } },
+    }));
+  const setImage = (lang: CustomLanguage, image: DraftImage | undefined) =>
+    onDraftChange((d) => {
+      const current = d.cards.find((c) => c.uid === card.uid);
+      if (current === undefined) return d;
+      const images = { ...d.images };
+      if (image) images[imageKey(current.id, lang)] = image;
+      else delete images[imageKey(current.id, lang)];
+      return { ...d, images };
+    });
+
+  const eternals = draft.cards.filter((c) => c.type === "eternal");
+  const problems = issues.length;
+
+  return (
+    <article className="flex flex-col gap-8" aria-labelledby={`${ids}-title`}>
+      <header className="flex flex-wrap items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <h2
+            id={`${ids}-title`}
+            tabIndex={-1}
+            className="truncate font-main text-3xl">
+            {name}
+          </h2>
+          <p className="text-sm text-taupe-300">
+            {typeLabel(card)} ·{" "}
+            <span className={problems > 0 ? "text-red-300" : "text-green-300"}>
+              {problems === 0
+                ? "no problem"
+                : `${problems} problem${problems === 1 ? "" : "s"}`}
+            </span>
+          </p>
+        </div>
+        <SmallButton onClick={onDuplicate}>Duplicate</SmallButton>
+        <SmallButton onClick={onDelete} className="hover:bg-red-900">
+          Delete
+        </SmallButton>
+      </header>
+
+      {other.length > 0 && <IssueList issues={other} />}
+
+      <FieldGroup legend="Card">
+        <div className="flex flex-wrap gap-4">
+          <IdField
+            draft={draft}
+            card={card}
+            issues={at("id")}
+            onDraftChange={onDraftChange}
+            onChange={onChange}
+          />
+          <SelectField
+            label="Type"
+            value={card.type}
+            options={CARD_TYPES.map((t) => ({ value: t.type, label: t.label }))}
+            hint={CARD_TYPES.find((t) => t.type === card.type)?.about}
+            issues={at("type")}
+            onChange={(type: CustomCardType) =>
+              onChange((c) => withType(c, type))
+            }
+          />
+          {fields.subtypes && (
+            <SelectField
+              label="Subtype"
+              value={card.subtype}
+              options={fields.subtypes}
+              issues={at("subtype")}
+              onChange={(subtype) =>
+                onChange((c) => withType(c, c.type, subtype))
+              }
+            />
+          )}
+        </div>
+        <div className="flex flex-wrap gap-4">
+          <NumberField
+            label="Copies in its deck"
+            value={card.count}
+            min={L.defaultCountPerCard.min}
+            max={L.defaultCountPerCard.max}
+            placeholder="1"
+            hint="The default on the game's settings screen."
+            issues={at("count")}
+            onChange={(count) => onChange((c) => ({ ...c, count }))}
+          />
+          <NumberField
+            label="Minimum players"
+            value={card.minimumPlayers}
+            min={1}
+            max={4}
+            placeholder="1"
+            hint="Left out of games with fewer players."
+            issues={at("minimumPlayers")}
+            onChange={(minimumPlayers) =>
+              onChange((c) => ({ ...c, minimumPlayers }))
+            }
+          />
+          {fields.eternalCard && (
+            <SelectField
+              label="Starting item"
+              value={card.eternalCard ?? ""}
+              options={[
+                { value: "", label: "None" },
+                ...eternals.map((c) => ({
+                  value: c.id,
+                  label: `${c.i18n.en?.name.trim() || c.id} (${c.id})`,
+                })),
+                ...(card.eternalCard &&
+                !eternals.some((c) => c.id === card.eternalCard)
+                  ? [
+                      {
+                        value: card.eternalCard,
+                        label: `${card.eternalCard} (not a starting item of the set)`,
+                      },
+                    ]
+                  : []),
+              ]}
+              hint={
+                eternals.length === 0
+                  ? 'Add a card of the type "Starting item" to choose it here.'
+                  : "One of the set's starting items."
+              }
+              issues={at("eternalCard")}
+              onChange={(id) =>
+                onChange((c) => ({
+                  ...c,
+                  eternalCard: id === "" ? undefined : id,
+                }))
+              }
+            />
+          )}
+        </div>
+      </FieldGroup>
+
+      {fields.stats !== "none" && (
+        <FieldGroup legend="Stats">
+          {fields.statsWhy && (
+            <p className="text-sm text-taupe-300">{fields.statsWhy}</p>
+          )}
+          <div className="flex flex-wrap gap-4">
+            <NumberField
+              label="Health (HP)"
+              value={card.stats.healthPoints}
+              min={L.statValue.min}
+              max={L.statValue.max}
+              issues={at("stats.healthPoints")}
+              onChange={(healthPoints) =>
+                onChange((c) => ({ ...c, stats: { ...c.stats, healthPoints } }))
+              }
+            />
+            <NumberField
+              label="Attack"
+              value={card.stats.attackPoints}
+              min={L.statValue.min}
+              max={L.statValue.max}
+              issues={at("stats.attackPoints")}
+              onChange={(attackPoints) =>
+                onChange((c) => ({ ...c, stats: { ...c.stats, attackPoints } }))
+              }
+            />
+            {fields.stats === "monster" && (
+              <NumberField
+                label="Evasion"
+                value={card.stats.evasionPoints}
+                min={L.evasion.min}
+                max={L.evasion.max}
+                hint="An attack roll of this or more hits."
+                issues={at("stats.evasionPoints")}
+                onChange={(evasionPoints) =>
+                  onChange((c) => ({
+                    ...c,
+                    stats: { ...c.stats, evasionPoints },
+                  }))
+                }
+              />
+            )}
+          </div>
+          <IssueList
+            issues={issues.filter((issue) => issue.path === "stats")}
+          />
+        </FieldGroup>
+      )}
+
+      {fields.rewards && (
+        <FieldGroup legend="Rewards">
+          <p className="text-sm text-taupe-300">
+            What the player who kills it gains.
+          </p>
+          <div className="flex flex-wrap gap-x-6 gap-y-3">
+            {REWARD_KEYS.map((key) => (
+              <RewardField
+                key={key}
+                label={REWARD_LABELS[key]}
+                reward={card.rewards[key]}
+                issues={at(`rewards.${key}`)}
+                onChange={(reward) =>
+                  onChange((c) => ({
+                    ...c,
+                    rewards: { ...c.rewards, [key]: reward },
+                  }))
+                }
+              />
+            ))}
+            <NumberField
+              label="Shop items stolen"
+              value={card.rewards.shopItem}
+              min={L.statValue.min}
+              max={L.statValue.max}
+              issues={at("rewards.shopItem")}
+              onChange={(shopItem) =>
+                onChange((c) => ({ ...c, rewards: { ...c.rewards, shopItem } }))
+              }
+            />
+          </div>
+          <IssueList
+            issues={issues.filter((issue) => issue.path === "rewards")}
+          />
+        </FieldGroup>
+      )}
+
+      <FieldGroup legend="Name and quote">
+        {languages.map((lang) => (
+          <div
+            key={lang}
+            className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+            <TextField
+              label={`Name (${LANGUAGE_NAMES[lang]})`}
+              value={card.i18n[lang]?.name ?? ""}
+              issues={[
+                ...issuesAt(issues, `i18n.${lang}.name`),
+                ...issues.filter((issue) => issue.path === `i18n.${lang}`),
+              ]}
+              onChange={(value) => setName(lang, value)}
+            />
+            <TextField
+              label={`Quote (${LANGUAGE_NAMES[lang]})`}
+              value={card.i18n[lang]?.quote ?? ""}
+              multiline
+              hint={lang === "en" ? "Optional." : undefined}
+              issues={issuesAt(issues, `i18n.${lang}.quote`)}
+              onChange={(value) => setQuote(lang, value)}
+            />
+          </div>
+        ))}
+        <IssueList
+          issues={issues.filter((issue) =>
+            /^i18n\.[a-z]+\.(?!name|quote)/.test(issue.path),
+          )}
+        />
+      </FieldGroup>
+
+      <section className="flex flex-col gap-2">
+        <p className="text-sm text-taupe-300">
+          Read as {A_CARD[analysis.cardKind]}'s abilities. Only what the game
+          knows how to run can be written: type, or press Ctrl+Space or Alt+↓ in
+          a field to see what can come next. The card image must show the
+          abilities as the game writes them ("Use this wording").
+        </p>
+        <AbilitiesEditor
+          key={card.uid}
+          heading="h3"
+          kind={editorKind(card)}
+          tags={card.tags}
+          abilities={card.abilities}
+          allowedTags={allowedTags(card)}
+          onTagsChange={(tags) => onChange((c) => ({ ...c, tags }))}
+          onAbilitiesChange={(abilities) =>
+            onChange((c) => ({ ...c, abilities }))
+          }
+          messages={blockMessages}
+        />
+        <IssueList issues={cardAbilityIssues} />
+      </section>
+
+      <CardImages
+        draft={draft}
+        card={card}
+        layout={layout}
+        issues={issues}
+        onImage={setImage}
+        onChange={onChange}
+      />
+    </article>
+  );
+};
+
+/** The card's id: kept only once valid and unique, as images and characters point at the card by it. */
+const IdField = ({
+  draft,
+  card,
+  issues,
+  onDraftChange,
+  onChange,
+}: {
+  draft: Draft;
+  card: DraftCard;
+  issues: readonly DraftIssue[];
+  onDraftChange: (update: (draft: Draft) => Draft) => void;
+  onChange: (update: (card: DraftCard) => DraftCard) => void;
+}) => {
+  const [text, setText] = useState(card.id);
+  // Renamed from elsewhere (the English name).
+  useEffect(() => setText(card.id), [card.id]);
+  const problem =
+    text === card.id ? undefined : cardIdProblem(text, draft.cards, card.uid);
+
+  return (
+    <TextField
+      label="Card id"
+      value={text}
+      issues={[
+        ...(problem
+          ? [{ message: `${problem} The card keeps the id "${card.id}".` }]
+          : []),
+        ...issues,
+      ]}
+      hint={
+        <>
+          In a game: {customCardSlug(draft.id || "set", card.id)}.{" "}
+          {card.idFromName ? (
+            "It follows the English name until you edit it."
+          ) : (
+            <button
+              type="button"
+              className="cursor-pointer text-amber-200 underline hover:text-amber-100"
+              onClick={() =>
+                onDraftChange((d) => {
+                  const current = d.cards.find((c) => c.uid === card.uid);
+                  if (current === undefined) return d;
+                  const followed = {
+                    ...d,
+                    cards: d.cards.map((c) =>
+                      c.uid === card.uid ? { ...c, idFromName: true } : c,
+                    ),
+                  };
+                  return renameCard(
+                    followed,
+                    card.uid,
+                    idFromName(followed, current, current.i18n.en?.name ?? ""),
+                  );
+                })
+              }>
+              Follow the English name
+            </button>
+          )}
+        </>
+      }
+      onChange={(value) => {
+        setText(value);
+        if (cardIdProblem(value, draft.cards, card.uid) === undefined)
+          onDraftChange((d) => {
+            const renamed = renameCard(d, card.uid, value);
+            return {
+              ...renamed,
+              cards: renamed.cards.map((c) =>
+                c.uid === card.uid ? { ...c, idFromName: false } : c,
+              ),
+            };
+          });
+        else if (card.idFromName)
+          onChange((c) => ({ ...c, idFromName: false }));
+      }}
+      onBlur={() => setText(card.id)}
+    />
+  );
+};
+
+/** A reward: how it is given, and its number. */
+const RewardField = ({
+  label,
+  reward,
+  issues,
+  onChange,
+}: {
+  label: string;
+  reward: DraftReward | undefined;
+  issues: readonly DraftIssue[];
+  onChange: (reward: DraftReward | undefined) => void;
+}) => {
+  const numbered = reward?.kind === "number" || reward?.kind === "allNumber";
+  return (
+    <div className="flex items-start gap-2">
+      <SelectField
+        label={label}
+        value={reward?.kind ?? ""}
+        options={REWARD_KINDS}
+        issues={numbered ? [] : issues}
+        onChange={(kind) =>
+          onChange(
+            kind === ""
+              ? undefined
+              : {
+                  kind,
+                  value:
+                    kind === "number" || kind === "allNumber"
+                      ? (reward?.value ?? 1)
+                      : undefined,
+                },
+          )
+        }
+      />
+      {numbered && (
+        <NumberField
+          label={`${label}: how many`}
+          value={reward.value}
+          min={L.statValue.min}
+          max={L.statValue.max}
+          issues={issues}
+          onChange={(value) => onChange({ ...reward, value })}
+        />
+      )}
+    </div>
+  );
+};
