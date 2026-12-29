@@ -59,6 +59,7 @@ import {
   TextField,
 } from "./fields";
 import { releaseImageUrls } from "./image-urls";
+import { SubmitDialog } from "./submit-dialog";
 
 /** How long after a change the draft is saved, and checked. */
 const SAVE_AFTER = 700;
@@ -407,6 +408,39 @@ export const CardMakerPage = () => {
     );
   }
 
+  /** Sends the set to the game's team (§10): exported first, as it would be downloaded. */
+  async function onSubmit() {
+    if (draft === null) return;
+    setStatus("Checking the set…");
+    const result = await draftToArchive(draft);
+    setStatus("");
+    if (!result.success) {
+      setDialog(
+        <IssuesDialog
+          title="Not ready to send"
+          issues={result.issues}
+          onClose={close}>
+          <p>The set can be sent once it has no problem left:</p>
+        </IssuesDialog>,
+      );
+      return;
+    }
+    setDialog(
+      <SubmitDialog
+        file={result.file}
+        setName={result.manifest.name}
+        cardCount={result.manifest.cards.length}
+        onCancel={close}
+        onSent={() => {
+          close();
+          setStatus(
+            `"${result.manifest.name}" is sent: thank you! The game's team will look at it.`,
+          );
+        }}
+      />,
+    );
+  }
+
   const savedText =
     storage === "loading"
       ? ""
@@ -441,7 +475,8 @@ export const CardMakerPage = () => {
             game knows how to run, add a finished image of each card and place
             its boxes. The set is saved in this browser as you go. Export it as
             a {CUSTOM_SET_FILE_EXTENSION} file, or upload it from a room's lobby
-            with "Upload the card maker's set".
+            with "Upload the card maker's set". Proud of it? Send it to the
+            game's team, to have it added to the game.
           </p>
           <div className="flex flex-wrap gap-2">
             <SmallButton onClick={askNewSet}>New set</SmallButton>
@@ -461,6 +496,12 @@ export const CardMakerPage = () => {
               onClick={onExport}
               className="bg-amber-300/20 text-amber-100 hover:bg-amber-300/30">
               Export {CUSTOM_SET_FILE_EXTENSION}
+              {total > 0 && (
+                <span className="sr-only">: {total} problems to fix first</span>
+              )}
+            </SmallButton>
+            <SmallButton onClick={onSubmit}>
+              Send to the game
               {total > 0 && (
                 <span className="sr-only">: {total} problems to fix first</span>
               )}

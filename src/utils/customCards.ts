@@ -161,6 +161,17 @@ export function customBoxes(language: string, kind: "boxes" | "numberBoxes"): Re
   return result;
 }
 
+/** Downloads a submitted set (admins only: the server checks this socket is logged in as admin). */
+export async function downloadCustomSetSubmission(id: number): Promise<Blob | string> {
+  try {
+    const response = await fetch(BASE_URL + customSetPaths.submission(id), { headers: { "x-socket-id": socket.id ?? "" } });
+    if (!response.ok) return response.status === 403 ? "Log in as admin again." : `The server answered ${response.status}.`;
+    return await response.blob();
+  } catch {
+    return "The server could not be reached.";
+  }
+}
+
 /** Uploads a .fscards file to the room (host only). */
 export async function uploadCustomSet(roomId: string, file: File): Promise<CustomSetUploadResponse> {
   try {

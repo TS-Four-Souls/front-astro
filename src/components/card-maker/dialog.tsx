@@ -179,20 +179,23 @@ export const IssueItems = ({
  * A dialog's button, with the look of `Button` (../button.tsx). Not that component: it brings the language context and,
  * through it, the game's socket, which this standalone page doesn't need; and it keeps the focus where it is.
  */
-const DialogButton = ({
+export const DialogButton = ({
   onClick,
   className,
+  disabled,
   children,
 }: {
   onClick: () => void;
   className?: string;
+  disabled?: boolean;
   children: ReactNode;
 }) => (
   <button
     type="button"
     onClick={onClick}
+    disabled={disabled}
     className={cn(
-      "flex shrink-0 cursor-pointer place-content-center place-items-center gap-2 rounded-md bg-taupe-600 px-4 py-2 font-main text-white uppercase shadow-2xl inset-shadow-xs shadow-taupe-950/10 inset-shadow-taupe-100/10 transition-[filter] hover:brightness-120 active:brightness-150",
+      "flex shrink-0 cursor-pointer place-content-center place-items-center gap-2 rounded-md bg-taupe-600 px-4 py-2 font-main text-white uppercase shadow-2xl inset-shadow-xs shadow-taupe-950/10 inset-shadow-taupe-100/10 transition-[filter] hover:brightness-120 active:brightness-150 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:brightness-100",
       className,
     )}>
     {children}

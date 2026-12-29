@@ -1,7 +1,14 @@
 import { Checkbox } from "@/icons/checkbox";
 import { Download } from "@/icons/download";
 import { Reply } from "@/icons/reply";
-import type { AdminMessage, AdminResponse, AdminRoom } from "@/shared/api";
+import type {
+  AdminCustomSetSubmission,
+  AdminMessage,
+  AdminResponse,
+  AdminRoom,
+  CustomSetSubmissionStatus,
+} from "@/shared/api";
+import { downloadCustomSetSubmission } from "@/utils/customCards";
 import { socket } from "@/utils/socket";
 import { storage } from "@/utils/storage";
 import { useEffect, useMemo, useState } from "react";
@@ -104,6 +111,54 @@ export const AdminPostLoginPage = ({
   const { openReplyPopup } = useReplyContext();
   const { rooms } = data;
   const [displayingResolved, setDisplayingResolved] = useState(false);
+  const [displayingHandled, setDisplayingHandled] = useState(false);
+
+  function handleSubmissionStatus(
+    submission: AdminCustomSetSubmission,
+    status: CustomSetSubmissionStatus,
+  ): void {
+    socket.emit(
+      "adminChangeSubmissionStatus",
+      { id: submission.id, status },
+      (response) => {
+        if (response.status === 400)
+          toast(
+            "error",
+            "Failed to change the submission's status",
+            translateError(response.error),
+          );
+      },
+    );
+  }
+
+  async function handleDownloadSubmission(
+    submission: AdminCustomSetSubmission,
+  ): Promise<void> {
+    const file = await downloadCustomSetSubmission(submission.id);
+    if (typeof file === "string") {
+      toast("error", "Failed to download the set", file);
+      return;
+    }
+    const url = window.URL.createObjectURL(file);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${submission.setId}-${submission.id}.fscards`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.URL.revokeObjectURL(url);
+  }
+
+  const submissions = useMemo(
+    () =>
+      data.submissions.filter(
+        (submission) =>
+          displayingHandled ||
+          submission.status === "new" ||
+          submission.status === "reviewed",
+      ),
+    [data.submissions, displayingHandled],
+  );
 
   function handleStatusChange(message: AdminMessage): void {
     socket.emit(
@@ -183,6 +238,45 @@ export const AdminPostLoginPage = ({
           ))}
           {rooms.length === 0 && (
             <p className="text-sm text-gray-500">No rooms</p>
+          )}
+        </div>
+      </div>
+      <div className="mt-12 min-h-64 rounded-lg border-2 border-space-400 bg-space p-4">
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="font-main text-2xl font-bold">
+            Custom set submissions
+          </h2>
+          <Button
+            onClick={() => setDisplayingHandled(!displayingHandled)}
+            label={
+              displayingHandled
+                ? "Hide imported and declined sets"
+                : "Show imported and declined sets"
+            }
+            theme="onSpace"
+          />
+        </div>
+        <p className="mb-4 text-sm text-space-100 select-text">
+          To import a set into the data repo:{" "}
+          <code className="font-mono">
+            bun run import:custom &lt;file&gt; --origin &lt;origin&gt; --data
+            ../data
+          </code>{" "}
+          in the game folder (see CUSTOM_CARDS_PLAN.md §10).
+        </p>
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(500px,1fr))] gap-2">
+          {submissions.map((submission) => (
+            <AdminSubmissionCard
+              key={submission.id}
+              submission={submission}
+              onStatusChange={(status) =>
+                handleSubmissionStatus(submission, status)
+              }
+              onDownload={() => handleDownloadSubmission(submission)}
+            />
+          ))}
+          {submissions.length === 0 && (
+            <p className="text-sm text-gray-500">No submissions</p>
           )}
         </div>
       </div>
@@ -321,6 +415,77 @@ export const AdminMessageCard = ({
           </p>
         </div>
       )}
+    </div>
+  );
+};
+
+const SUBMISSION_STATUSES: CustomSetSubmissionStatus[] = [
+  "new",
+  "reviewed",
+  "imported",
+  "declined",
+];
+
+export const AdminSubmissionCard = ({
+  submission,
+  onStatusChange,
+  onDownload,
+}: {
+  submission: AdminCustomSetSubmission;
+  onStatusChange: (status: CustomSetSubmissionStatus) => void;
+  onDownload: () => void;
+}) => {
+  return (
+    <div className="flex flex-col gap-2 rounded-md border-2 border-space-300 bg-space-500/30 p-4 select-text">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-col gap-1">
+          <h2 className="text-lg font-bold break-words">
+            #{submission.id} {submission.setName}{" "}
+            <span className="font-mono text-sm font-normal text-space-100">
+              ({submission.setId})
+            </span>
+          </h2>
+          <p className="text-sm text-space-100">
+            {new Date(submission.createdAt).toLocaleString()}
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={onDownload}
+            title="Download the set"
+            aria-label="Download the set"
+            className="cursor-pointer transition-transform duration-200 hover:scale-110">
+            <Download />
+          </button>
+          <select
+            value={submission.status}
+            onChange={(e) =>
+              onStatusChange(e.target.value as CustomSetSubmissionStatus)
+            }
+            aria-label="Status"
+            className="rounded-md border border-space-300 bg-space px-2 py-1 text-sm">
+            {SUBMISSION_STATUSES.map((status) => (
+              <option key={status} value={status}>
+                {status}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+      <p className="text-sm">
+        {submission.cardCount} card{submission.cardCount > 1 ? "s" : ""},{" "}
+        {submission.languages.join(", ")},{" "}
+        {(submission.bytes / 1024 / 1024).toFixed(1)} MB
+        {submission.author ? `, by ${submission.author}` : ""}
+      </p>
+      <p>
+        <span className="text-sm text-space-100">From:</span>{" "}
+        <span className="font-bold">{submission.email ?? "Anonymous"}</span>
+      </p>
+      <p className="border-t border-space-500 pt-6 font-mono text-sm leading-snug whitespace-pre-wrap">
+        {submission.message}
+      </p>
     </div>
   );
 };
