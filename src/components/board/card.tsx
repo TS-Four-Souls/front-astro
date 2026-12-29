@@ -9,11 +9,25 @@ import type {
 } from "@/shared/api";
 import { TemporaryEffectCard } from "./temporary-effect-card";
 import { SELF_BASE_URL } from "astro:env/client";
-import { customCardImageUrl } from "@/utils/customCards";
+import { customDisplayLanguage, isCustomSlug } from "@/shared/customCards";
+import {
+  customCardImageUrl,
+  customCardName,
+  customCardWithoutImage,
+  useCustomCardsVersion,
+} from "@/utils/customCards";
 
-/** Front image of a card: official images come with the site, custom ones from the game server. */
-function frontImageUrl(slug: string, width: number, language: string): string {
-  return customCardImageUrl(slug, width, language) ?? `${SELF_BASE_URL}/images/front/${slug}_${width}_${language}.webp`;
+/**
+ * Front image of a card: official images come with the site, custom ones from the game server.
+ * Undefined for a custom card without image (a set from a save, or not known yet): it is shown as text.
+ */
+function frontImageUrl(
+  slug: string,
+  width: number,
+  language: string,
+): string | undefined {
+  if (isCustomSlug(slug)) return customCardImageUrl(slug, width, language);
+  return `${SELF_BASE_URL}/images/front/${slug}_${width}_${language}.webp`;
 }
 import { PileIndicator } from "@/icons/pile-indicator";
 import { SelectionIndexIndicator } from "./selection-index-indicator";
@@ -138,6 +152,8 @@ export const Card = ({
   icon = false,
 }: CardProps) => {
   const boardScale = useBoardScale();
+  // Custom images and cards without image depend on the room's custom sets.
+  useCustomCardsVersion();
   size = icon ? 1 : orientation === "portrait" ? size : size * (750 / 1024);
 
   const { aspectRatio, borderRadius } = getOrientationParameters(
@@ -166,30 +182,12 @@ export const Card = ({
 
   const statsSize = orientation === "portrait" ? size * 0.09 : size * 0.12;
 
-  const positionStatOverlay =
-    orientation === "portrait"
-      ? "absolute top-[57.3%] right-[17.1%] left-[17.7%]"
-      : "absolute top-[54.5%] right-[26.5%] left-[26%] opacity-100";
-  const HealthOverlay =
-    orientation === "portrait"
-      ? "absolute top-[55.7%] left-[30.5%] font-statblock text-black"
-      : "absolute top-[52.1%] left-[36%] font-statblock text-black";
-  const atkOverlay =
-    orientation === "portrait"
-      ? "absolute top-[55.7%] left-[72.6%] font-statblock text-black"
-      : "absolute top-[52.1%] left-[66.6%] font-statblock text-black";
-  const evasionOverlay =
-    stats && stats.evasionPoints !== undefined
-      ? orientation === "portrait"
-        ? stats.evasionPoints === 6 || stats.evasionPoints === 0
-          ? "absolute font-statblock text-black top-[55.7%] left-[51.9%]"
-          : "absolute font-statblock text-black top-[55.7%] left-[51.2%]"
-        : stats.evasionPoints === 6 || stats.evasionPoints === 0
-          ? "absolute font-statblock text-black top-[52.1%] left-[51.4%]"
-          : "absolute font-statblock text-black top-[52.1%] left-[50.7%]"
-      : "";
-
   const sizes = `${size * aspectRatio * boardScale}em`;
+
+  // A custom card without image is drawn as text: an icon shows its name, not a zoom on its artwork.
+  const withoutImage =
+    typeof card === "object" &&
+    frontImageUrl(card.slug, 256, "en") === undefined;
 
   // fraction of the parent card's height (from the top) that contains its artwork
   const widths =
@@ -200,15 +198,19 @@ export const Card = ({
     typeof card.parent === "string"
       ? card.parent
       : undefined;
-  const parentSrcSet = parentCardSlug
-    ? "\n" +
-      widths
-        .map(
-          (size) =>
-            `${frontImageUrl(parentCardSlug, size, "en")} ${size}w`,
-        )
-        .join(",\n")
+  // No artwork to blend in if the parent card has no image either.
+  const parentSrc = parentCardSlug
+    ? frontImageUrl(parentCardSlug, 256, "en")
     : undefined;
+  const parentSrcSet =
+    parentCardSlug && parentSrc
+      ? "\n" +
+        widths
+          .map(
+            (size) => `${frontImageUrl(parentCardSlug, size, "en")} ${size}w`,
+          )
+          .join(",\n")
+      : undefined;
 
   return (
     <div
@@ -226,8 +228,14 @@ export const Card = ({
       <div
         className={cn(
           className,
-          icon && orientation === "portrait" && "translate-y-[10%] scale-170",
-          icon && orientation === "landscape" && "translate-y-[43%] scale-300",
+          icon &&
+            !withoutImage &&
+            orientation === "portrait" &&
+            "translate-y-[10%] scale-170",
+          icon &&
+            !withoutImage &&
+            orientation === "landscape" &&
+            "translate-y-[43%] scale-300",
         )}
         style={{
           borderRadius,
@@ -248,9 +256,11 @@ export const Card = ({
           }}
           orientation={orientation}
           language={imageLanguage}
+          icon={icon}
+          liveStats={stats !== undefined}
         />
 
-        {parentCardSlug && (
+        {parentCardSlug && parentSrc && (
           <div
             className="pointer-events-none absolute inset-0 h-full w-full opacity-50 mix-blend-hard-light"
             style={{
@@ -261,7 +271,7 @@ export const Card = ({
               srcSet={parentSrcSet}
               className="h-full w-full object-cover"
               sizes={sizes}
-              src={frontImageUrl(parentCardSlug, 256, "en")}
+              src={parentSrc}
               alt={parentCardSlug}
               draggable={false}
             />
@@ -357,64 +367,101 @@ export const Card = ({
           </div>
         )}
 
-        {stats && stats.evasionPoints === undefined && (
-          <div
-            className="pointer-events-none"
-            style={{ fontSize: statsSize + "em" }}>
-            <div className="absolute top-[57.3%] right-[28.5%] left-[27.5%]">
-              <img src="/card-overlays/stats.png" draggable={false} />
-            </div>
-            <div className="absolute top-[55.7%] left-[40.5%] font-statblock text-black">
-              {stats.healthPoints}
-            </div>
-            <p className="absolute top-[55.7%] left-[62.3%] font-statblock text-black">
-              {stats.attackPoints}
-            </p>
-          </div>
-        )}
-
-        {stats && stats.evasionPoints !== undefined && (
-          <div
-            className="pointer-events-none"
-            style={{ fontSize: statsSize + "em" }}>
-            <div className={positionStatOverlay}>
-              <img
-                src="/card-overlays/stats-with-evasion.png"
-                draggable={false}
-              />
-            </div>
-
-            <div className={HealthOverlay}>{stats.healthPoints}</div>
-            <p className={atkOverlay}>{stats.attackPoints}</p>
-            <p className={evasionOverlay}>{stats.evasionPoints}</p>
-            <p
-              className={cn(
-                orientation === "portrait" &&
-                  "absolute top-[58.8%] font-main text-[60%] text-black",
-                orientation === "landscape" &&
-                  "absolute top-[56.5%] font-main text-[60%] text-black",
-                stats.evasionPoints === 0 ||
-                  (stats.evasionPoints === 6 && "hidden"),
-              )}
-              style={{
-                left: plusLeftPosition[orientation][stats.evasionPoints] + "%",
-              }}>
-              +
-            </p>
-            {stats.attackPoints === 6 && (
-              <p
-                className={cn(
-                  "absolute font-statblock text-black",
-                  orientation === "portrait"
-                    ? "top-[55.7%] left-[77%]"
-                    : "top-[52%] left-[70%]",
-                )}>
-                !
-              </p>
-            )}
-          </div>
+        {stats && (
+          <StatsOverlay
+            stats={stats}
+            orientation={orientation}
+            fontSize={statsSize + "em"}
+          />
         )}
       </div>
+    </div>
+  );
+};
+
+/**
+ * HP, attack and evasion drawn over a card, where official cards print them: live stats on the board, or the printed
+ * stats of a card without image.
+ * @param fontSize 9% of the card's height for a portrait card, 12% for a landscape one.
+ */
+const StatsOverlay = ({
+  stats,
+  orientation,
+  fontSize,
+}: {
+  stats: NonNullable<CardProps["stats"]>;
+  orientation: Orientation;
+  fontSize: string;
+}) => {
+  if (stats.evasionPoints === undefined)
+    return (
+      <div className="pointer-events-none" style={{ fontSize }}>
+        <div className="absolute top-[57.3%] right-[28.5%] left-[27.5%]">
+          <img src="/card-overlays/stats.png" draggable={false} />
+        </div>
+        <div className="absolute top-[55.7%] left-[40.5%] font-statblock text-black">
+          {stats.healthPoints}
+        </div>
+        <p className="absolute top-[55.7%] left-[62.3%] font-statblock text-black">
+          {stats.attackPoints}
+        </p>
+      </div>
+    );
+
+  const positionStatOverlay =
+    orientation === "portrait"
+      ? "absolute top-[57.3%] right-[17.1%] left-[17.7%]"
+      : "absolute top-[54.5%] right-[26.5%] left-[26%] opacity-100";
+  const HealthOverlay =
+    orientation === "portrait"
+      ? "absolute top-[55.7%] left-[30.5%] font-statblock text-black"
+      : "absolute top-[52.1%] left-[36%] font-statblock text-black";
+  const atkOverlay =
+    orientation === "portrait"
+      ? "absolute top-[55.7%] left-[72.6%] font-statblock text-black"
+      : "absolute top-[52.1%] left-[66.6%] font-statblock text-black";
+  const evasionOverlay =
+    orientation === "portrait"
+      ? stats.evasionPoints === 6 || stats.evasionPoints === 0
+        ? "absolute font-statblock text-black top-[55.7%] left-[51.9%]"
+        : "absolute font-statblock text-black top-[55.7%] left-[51.2%]"
+      : stats.evasionPoints === 6 || stats.evasionPoints === 0
+        ? "absolute font-statblock text-black top-[52.1%] left-[51.4%]"
+        : "absolute font-statblock text-black top-[52.1%] left-[50.7%]";
+
+  return (
+    <div className="pointer-events-none" style={{ fontSize }}>
+      <div className={positionStatOverlay}>
+        <img src="/card-overlays/stats-with-evasion.png" draggable={false} />
+      </div>
+
+      <div className={HealthOverlay}>{stats.healthPoints}</div>
+      <p className={atkOverlay}>{stats.attackPoints}</p>
+      <p className={evasionOverlay}>{stats.evasionPoints}</p>
+      <p
+        className={cn(
+          orientation === "portrait" &&
+            "absolute top-[58.8%] font-main text-[60%] text-black",
+          orientation === "landscape" &&
+            "absolute top-[56.5%] font-main text-[60%] text-black",
+          stats.evasionPoints === 0 || (stats.evasionPoints === 6 && "hidden"),
+        )}
+        style={{
+          left: plusLeftPosition[orientation][stats.evasionPoints] + "%",
+        }}>
+        +
+      </p>
+      {stats.attackPoints === 6 && (
+        <p
+          className={cn(
+            "absolute font-statblock text-black",
+            orientation === "portrait"
+              ? "top-[55.7%] left-[77%]"
+              : "top-[52%] left-[70%]",
+          )}>
+          !
+        </p>
+      )}
     </div>
   );
 };
@@ -462,13 +509,17 @@ export const EffectTextNumberComponent = ({
   size: number;
 }) => {
   const { numberBoxes } = useLanguageContext();
-  const numberBox = numberBoxes[card.slug][occurrenceIndex];
+  // A custom card's boxes come with its set's catalogue, which may not be fetched yet.
+  const numberBox = numberBoxes[card.slug]?.[occurrenceIndex];
+  if (!numberBox) return null;
   return (
     <CardTextMarker bounds={numberBox} paddingPercent={0.3}>
       <div className="absolute inset-0 rounded-xs bg-[#ede7e2]" />
       <div
         className="absolute inset-0 flex animate-pulse items-center justify-center font-alt-stats font-bold text-black"
-        style={{ fontSize: size * (1 - (numberBox.top + numberBox.bottom)) + "em" }}>
+        style={{
+          fontSize: size * (1 - (numberBox.top + numberBox.bottom)) + "em",
+        }}>
         {value}
       </div>
     </CardTextMarker>
@@ -553,6 +604,8 @@ export const CardImage = ({
   tooltip,
   orientation = "portrait",
   language: requestedLanguage,
+  icon = false,
+  liveStats = false,
 }: {
   card: { slug: string } | CardType;
   sizes: string;
@@ -562,9 +615,15 @@ export const CardImage = ({
   tooltip?: string;
   orientation?: "portrait" | "landscape";
   language?: LANGUAGE_CODE;
+  /** Square icon (Card's `icon`): only used by a card without image, which then shows its name. */
+  icon?: boolean;
+  /** Card draws live stats over this card: a card without image then doesn't print its own. */
+  liveStats?: boolean;
 }) => {
   const { aspectRatio, borderRadius } = getOrientationParameters(orientation);
   const { language: selectedLanguage } = useLanguageContext();
+  // Custom images and cards without image depend on the room's custom sets.
+  useCustomCardsVersion();
   const preferredLanguage = requestedLanguage ?? selectedLanguage;
   const [useEnglishFallback, setUseEnglishFallback] = useState(false);
 
@@ -581,6 +640,22 @@ export const CardImage = ({
     typeof card === "string"
       ? `${SELF_BASE_URL}/images/back/${card}_256_${imageLanguage}.webp`
       : frontImageUrl(card.slug, 256, imageLanguage);
+
+  // No image to request (it would not exist): the card is drawn as text, in the same box.
+  if (typeof card === "object" && src === undefined)
+    return (
+      <CustomTextCard
+        slug={card.slug}
+        orientation={orientation}
+        language={preferredLanguage}
+        icon={icon}
+        liveStats={liveStats}
+        className={className}
+        style={style}
+        onClick={onClick}
+        tooltip={tooltip}
+      />
+    );
 
   const alt = typeof card === "string" ? card : card.slug;
 
@@ -614,5 +689,193 @@ export const CardImage = ({
       }}
       style={{ borderRadius, aspectRatio, ...style }}
     />
+  );
+};
+
+/**
+ * Where the parts of a card without image go: top and bottom in % of its height, sides in % of its width, font sizes
+ * in cqw (% of its width, so that it scales like an image). The name and type are where an official card has its
+ * title, then comes an empty artwork area, then the abilities. With stats, the abilities start below the stat band,
+ * where StatsOverlay draws them (55.7% to 66.6% of a portrait card, 52.1% to 67.2% of a landscape one).
+ */
+const TEXT_CARD_LAYOUT = {
+  portrait: {
+    frame: 2.4,
+    side: 7,
+    title: { top: 4, bottom: 84 },
+    art: { top: 17.5, bottom: 45.5 },
+    abilities: { top: 57, topBelowStats: 67.5, bottom: 4.5 },
+    font: { name: 6.6, longName: 5.2, type: 3.4, quote: 3.6, ability: 4 },
+    // 9% of the card's height, as Card's live stats.
+    statsFont: 9 * (1024 / 750),
+  },
+  landscape: {
+    frame: 1.8,
+    side: 5.5,
+    title: { top: 4, bottom: 83 },
+    art: { top: 18.5, bottom: 49.5 },
+    abilities: { top: 53, topBelowStats: 68, bottom: 5 },
+    font: { name: 4.6, longName: 3.8, type: 2.3, quote: 2.5, ability: 2.7 },
+    // 12% of the card's height, as Card's live stats.
+    statsFont: 12 * (750 / 1024),
+  },
+} as const;
+
+/** A name longer than this is written smaller, to fit on two lines. */
+const TEXT_CARD_LONG_NAME = 18;
+
+/**
+ * A custom card without image (CUSTOM_CARDS_PLAN.md §2.4: a set from a save, or a set not known yet), drawn as text
+ * in the box its image would take: its name in the viewer's language, its type, its abilities and its printed stats.
+ * Abilities that don't fit fade out at the bottom. As an icon, only its name.
+ */
+const CustomTextCard = ({
+  slug,
+  orientation,
+  language,
+  icon,
+  liveStats,
+  className,
+  style,
+  onClick,
+  tooltip,
+}: {
+  slug: string;
+  orientation: Orientation;
+  language: string;
+  icon: boolean;
+  liveStats: boolean;
+  className?: string;
+  style?: React.CSSProperties;
+  onClick?: () => void;
+  tooltip?: string;
+}) => {
+  const { t } = useLanguageContext();
+  const { aspectRatio, borderRadius } = getOrientationParameters(
+    orientation,
+    icon,
+  );
+  const found = customCardWithoutImage(slug);
+  const card = found?.card;
+  // Until its catalogue arrives, the card id stands for its name.
+  const name =
+    customCardName(slug, language) ??
+    found?.cardId.replaceAll("_", " ") ??
+    slug;
+  const shown = found?.set
+    ? customDisplayLanguage(found.set.summary.languages, language)
+    : "en";
+  const quote = (card?.i18n[shown] ?? card?.i18n.en)?.quote;
+  const printed = card?.stats;
+  const printedStats =
+    printed?.healthPoints !== undefined && printed.attackPoints !== undefined
+      ? {
+          healthPoints: printed.healthPoints,
+          attackPoints: printed.attackPoints,
+          evasionPoints: printed.evasionPoints,
+        }
+      : undefined;
+  const layout = TEXT_CARD_LAYOUT[orientation];
+  const sides = { left: `${layout.side}%`, right: `${layout.side}%` };
+
+  if (icon)
+    return (
+      <div
+        className={cn(
+          "@container flex items-center justify-center overflow-hidden bg-taupe-100 text-center select-none",
+          className,
+        )}
+        style={{ aspectRatio, borderRadius, ...style }}
+        title={tooltip ?? name}
+        onClick={onClick}>
+        <p
+          className="line-clamp-3 font-main leading-none wrap-break-word text-taupe-950"
+          style={{ fontSize: "16cqw", maxWidth: "84cqw" }}>
+          {name}
+        </p>
+      </div>
+    );
+
+  return (
+    <div
+      className={cn(
+        "@container relative overflow-hidden select-none",
+        className,
+      )}
+      style={{ aspectRatio, borderRadius, ...style }}
+      title={tooltip}
+      onClick={onClick}>
+      {/* The card's border and paper. */}
+      <div
+        className="absolute inset-0 border-taupe-800 bg-taupe-100"
+        style={{ borderWidth: `${layout.frame}cqw`, borderRadius }}
+      />
+
+      <div
+        className="absolute flex flex-col items-center justify-center text-center"
+        style={{
+          top: `${layout.title.top}%`,
+          bottom: `${layout.title.bottom}%`,
+          ...sides,
+        }}>
+        <p
+          className="line-clamp-2 font-main leading-none wrap-break-word text-taupe-950"
+          style={{
+            fontSize: `${name.length > TEXT_CARD_LONG_NAME ? layout.font.longName : layout.font.name}cqw`,
+          }}>
+          {name}
+        </p>
+        {card && (
+          <p
+            className="mt-1 leading-none tracking-wide text-taupe-600 uppercase"
+            style={{ fontSize: `${layout.font.type}cqw` }}>
+            {t(`startStep.gameParams.decks.${card.type}`)}
+          </p>
+        )}
+      </div>
+
+      {/* Where the artwork would be: the quote, if any. */}
+      <div
+        className="absolute flex items-center justify-center overflow-hidden bg-taupe-300/60"
+        style={{
+          top: `${layout.art.top}%`,
+          bottom: `${layout.art.bottom}%`,
+          ...sides,
+          borderRadius: "3cqw",
+        }}>
+        {quote && (
+          <p
+            className="line-clamp-4 px-3 text-center leading-tight text-taupe-600 italic"
+            style={{ fontSize: `${layout.font.quote}cqw` }}>
+            {quote}
+          </p>
+        )}
+      </div>
+
+      {printedStats && !liveStats && (
+        <StatsOverlay
+          stats={printedStats}
+          orientation={orientation}
+          fontSize={`${layout.statsFont}cqw`}
+        />
+      )}
+
+      {card && card.effectOutcome.length > 0 && (
+        <div
+          className="absolute flex flex-col gap-1.5 overflow-hidden mask-b-from-80% leading-tight text-taupe-900"
+          style={{
+            top: `${printedStats || liveStats ? layout.abilities.topBelowStats : layout.abilities.top}%`,
+            bottom: `${layout.abilities.bottom}%`,
+            ...sides,
+            fontSize: `${layout.font.ability}cqw`,
+          }}>
+          {card.effectOutcome.map((ability, index) => (
+            <p key={index} className="wrap-break-word whitespace-pre-line">
+              {ability}
+            </p>
+          ))}
+        </div>
+      )}
+    </div>
   );
 };

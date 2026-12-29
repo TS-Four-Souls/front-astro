@@ -78,7 +78,8 @@ export function syncCustomSets(room: { id: string; customSets?: CustomSetSummary
   for (const summary of summaries) {
     const existing = sets.find((s) => s.roomId === roomId && s.summary.id === summary.id && s.summary.hash === summary.hash);
     if (existing) {
-      if (existing.summary.enabled !== summary.enabled) changed = true;
+      // Both flags change how its cards are shown (turned off; drawn as text, without images).
+      if (existing.summary.enabled !== summary.enabled || existing.summary.withoutImages !== summary.withoutImages) changed = true;
       existing.summary = summary;
       next.push(existing);
     } else {
@@ -110,16 +111,36 @@ export function customCardName(slug: string, language: string): string | undefin
 }
 
 /**
- * Image URL of a custom card, or undefined if the slug isn't a custom card of this room.
+ * Image URL of a custom card, or undefined if the slug isn't a custom card of this room, or its set has no images.
  * Unlike official images, it comes from the game server, and only in widths the server produced.
  */
 export function customCardImageUrl(slug: string, width: number, language: string): string | undefined {
   const parsed = parseCustomCardSlug(slug);
   if (parsed === null || currentRoomId === null) return undefined;
   const set = sets.find((s) => s.summary.id === parsed.setId);
-  if (!set) return undefined;
+  if (!set || set.summary.withoutImages) return undefined;
   const shown = customDisplayLanguage(set.summary.languages, language);
   return BASE_URL + customSetPaths.image(set.roomId, set.summary.id, set.summary.hash, parsed.cardId, width, shown);
+}
+
+/** What a card without image is shown with: its catalogue entry once fetched, and its set if the room has it. */
+export interface CustomCardWithoutImage {
+  cardId: string;
+  set?: LoadedCustomSet;
+  card?: CustomCatalogueCard;
+}
+
+/**
+ * A custom card that has no image to show, or undefined for any other card (official, or custom with images).
+ * Its set was added from a save without its images (CUSTOM_CARDS_PLAN.md §2.4), or isn't known yet (the room update
+ * may come after the game state): either way, no image URL exists for it, and it is shown as text.
+ */
+export function customCardWithoutImage(slug: string): CustomCardWithoutImage | undefined {
+  const parsed = parseCustomCardSlug(slug);
+  if (parsed === null) return undefined;
+  const set = sets.find((s) => s.summary.id === parsed.setId);
+  if (set && !set.summary.withoutImages) return undefined;
+  return { cardId: parsed.cardId, set, card: set?.cards.get(slug) };
 }
 
 /** Boxes of every loaded custom card, keyed by slug, in the same language as the image shown. */

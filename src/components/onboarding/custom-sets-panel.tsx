@@ -8,8 +8,9 @@ import { CUSTOM_SET_FILE_EXTENSION } from "@/shared/customCards";
 import type { Room } from "@/shared/api";
 import { cn } from "@/utils/cn";
 import { uploadCustomSet, useCustomSets, type LoadedCustomSet } from "@/utils/customCards";
+import { HotkeyScope } from "@/utils/hotkey";
 import { socket } from "@/utils/socket";
-import { useRef, useState } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { CardImage } from "../board/card";
 import { useToastContext } from "../board/contexts/toast-context";
 import { Button } from "../button";
@@ -84,7 +85,10 @@ export const CustomSetsPanel = ({ room, canEdit }: { room: Room; canEdit: boolea
                 className="size-5 accent-amber-400"
               />
               <div className="min-w-0 flex-1">
-                <p className={cn("truncate font-bold", !set.summary.enabled && "opacity-50")}>{set.summary.name}</p>
+                <div className="flex min-w-0 items-center gap-2">
+                  <p className={cn("truncate font-bold", !set.summary.enabled && "opacity-50")}>{set.summary.name}</p>
+                  {set.summary.withoutImages && <WithoutImagesLabel />}
+                </div>
                 <p className="truncate text-sm opacity-70">
                   {set.summary.cardCount} cards
                   {set.summary.author ? ` · by ${set.summary.author}` : ""} · {set.summary.languages.join(", ")}
@@ -125,6 +129,96 @@ export const CustomSetsPanel = ({ room, canEdit }: { room: Room; canEdit: boolea
   );
 };
 
+/**
+ * Asks the host what to do with a save that uses custom sets the room doesn't have, or has in another version
+ * (CUSTOM_CARDS_PLAN.md §2.4): play with the save's cards, as text, or cancel to add the sets and load again.
+ * Focus goes to the first button, Tab stays in the dialog, and Escape cancels.
+ */
+export const MissingCustomSetsDialog = ({
+  sets,
+  onPlayWithoutImages,
+  onCancel,
+}: {
+  sets: { id: string; name: string }[];
+  onPlayWithoutImages: () => void;
+  onCancel: () => void;
+}) => {
+  const { t } = useLanguageContext();
+  const dialog = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  const descriptionId = useId();
+
+  // Focus on open, and back to where it was on close.
+  useEffect(() => {
+    const previous = document.activeElement;
+    dialog.current?.querySelector("button")?.focus();
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    };
+  }, []);
+
+  function keepFocusInside(event: React.KeyboardEvent) {
+    if (event.key !== "Tab") return;
+    const buttons = Array.from(dialog.current?.querySelectorAll("button") ?? []);
+    const first = buttons[0];
+    const last = buttons.at(-1);
+    if (!first || !last) return;
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  return (
+    <Popup onPressBackdrop={onCancel} className="w-[min(90vw,36rem)] p-6">
+      <div
+        ref={dialog}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={descriptionId}
+        onKeyDown={keepFocusInside}
+        className="flex flex-col gap-6">
+        <h2 id={titleId} className="font-main text-2xl font-bold">
+          {t("startStep.loadButton.label")}
+        </h2>
+        <div id={descriptionId} className="flex flex-col gap-3 leading-snug">
+          <p>
+            This game uses custom cards, and some of them weren't found:{" "}
+            {sets.map((set, index) => (
+              <Fragment key={set.id}>
+                {index > 0 && ", "}
+                <span className="font-bold">{set.name}</span>
+              </Fragment>
+            ))}
+            . Play without their images?
+          </p>
+          <p className="text-sm leading-snug text-taupe-300">
+            To keep their images, cancel, add these sets under Custom cards, then load the game again.
+          </p>
+        </div>
+        <div className="flex flex-wrap justify-end gap-3">
+          <Button label="Play without images" onClick={onPlayWithoutImages} />
+          <Button
+            label={t("common.cancelButton")}
+            onClick={onCancel}
+            hotkey="escape"
+            hotkeyScope={[HotkeyScope.Popup]}
+          />
+        </div>
+      </div>
+    </Popup>
+  );
+};
+
+/** A set added from a saved game (CUSTOM_CARDS_PLAN.md §2.4): its cards are shown as text. */
+const WithoutImagesLabel = () => (
+  <span className="shrink-0 rounded-sm bg-space-500 px-1.5 py-0.5 text-xs whitespace-nowrap">From the save, no images</span>
+);
+
 /** Every card of a custom set, in the viewer's language or English. */
 export const CustomSetCatalogue = ({ set, onClose }: { set: LoadedCustomSet; onClose: () => void }) => {
   const { ts } = useLanguageContext();
@@ -132,7 +226,10 @@ export const CustomSetCatalogue = ({ set, onClose }: { set: LoadedCustomSet; onC
   return (
     <Popup onPressBackdrop={onClose} className="max-h-[85vh] w-[min(90vw,1100px)] overflow-auto p-6">
       <div className="mb-4 flex items-center justify-between gap-4">
-        <h3 className="font-main text-2xl font-bold">{set.summary.name}</h3>
+        <div className="flex min-w-0 items-center gap-3">
+          <h3 className="font-main text-2xl font-bold">{set.summary.name}</h3>
+          {set.summary.withoutImages && <WithoutImagesLabel />}
+        </div>
         <Button label="Close" onClick={onClose} />
       </div>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-4">

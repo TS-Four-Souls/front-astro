@@ -22,7 +22,7 @@ import { Pile } from "../board/pile";
 import { useTooltip, type Tooltip } from "../board/use-tooltip";
 import { Button } from "../button";
 import { DeckConfigPopup, type DeckTypes } from "./deck-config-popup";
-import { CustomSetsPanel } from "./custom-sets-panel";
+import { CustomSetsPanel, MissingCustomSetsDialog } from "./custom-sets-panel";
 import { useLanguageContext } from "../contexts/language-context";
 import { Lock } from "@/icons/lock";
 import React from "react";
@@ -42,6 +42,11 @@ export const StartStep = ({ room }: StartStepProps) => {
   const loadGameInputRef = useRef<HTMLInputElement>(null);
   const loadParametersInputRef = useRef<HTMLInputElement>(null);
   const [deckPilePopup, setDeckPilePopup] = useState<DeckTypes | null>(null);
+  // A save whose custom sets the room doesn't have, waiting for the host's choice.
+  const [missingCustomSets, setMissingCustomSets] = useState<{
+    logs: string;
+    sets: { id: string; name: string }[];
+  } | null>(null);
 
   const isHost = room.players.some((player) => player.isMe && player.isHost);
 
@@ -83,6 +88,28 @@ export const StartStep = ({ room }: StartStepProps) => {
     loadGameInputRef.current?.click();
   };
 
+  /**
+   * Sends the saved logs. If the save uses custom sets the room doesn't have, nothing is loaded and the host is asked
+   * whether to play without their images (MissingCustomSetsDialog), which sends the logs again.
+   */
+  const loadGame = (request: Requests.LoadGame) => {
+    socket.emit("loadGame", request, (response) => {
+      if (response.status === 409 && typeof request === "string") {
+        setMissingCustomSets({
+          logs: request,
+          sets: response.missingCustomSets,
+        });
+        return;
+      }
+      if (response.status === 400 || response.status === 409)
+        toast(
+          "error",
+          t("startStep.loadButton.errorToast.title"),
+          translateError(response.error),
+        );
+    });
+  };
+
   const onLoadGameFileSelected = (
     event: React.ChangeEvent<HTMLInputElement>,
   ) => {
@@ -103,14 +130,7 @@ export const StartStep = ({ room }: StartStepProps) => {
         return;
       }
 
-      socket.emit("loadGame", logs, (response) => {
-        if (response.status === 400)
-          toast(
-            "error",
-            t("startStep.loadButton.errorToast.title"),
-            translateError(response.error),
-          );
-      });
+      loadGame(logs);
     };
 
     reader.onerror = () => {
@@ -1027,6 +1047,16 @@ export const StartStep = ({ room }: StartStepProps) => {
           onClose={() => setDeckPilePopup(null)}
           editable={isHost && !isSpectator}
           gameParameters={gameParameters}
+        />
+      )}
+      {missingCustomSets && (
+        <MissingCustomSetsDialog
+          sets={missingCustomSets.sets}
+          onPlayWithoutImages={() => {
+            setMissingCustomSets(null);
+            loadGame({ logs: missingCustomSets.logs, withoutImages: true });
+          }}
+          onCancel={() => setMissingCustomSets(null)}
         />
       )}
     </div>
