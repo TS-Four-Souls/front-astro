@@ -8,7 +8,7 @@ import type {
   AdminRoom,
   CustomSetSubmissionStatus,
 } from "@/shared/api";
-import { downloadCustomSetSubmission } from "@/utils/customCards";
+import { downloadCustomSetSubmission } from "@/utils/customSetRequests";
 import { socket } from "@/utils/socket";
 import { storage } from "@/utils/storage";
 import { useEffect, useMemo, useState } from "react";

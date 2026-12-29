@@ -45,8 +45,9 @@ export const CardImages = ({
   onChange: (update: (card: DraftCard) => DraftCard) => void;
 }) => {
   const languages = orderedLanguages(draft.languages);
-  const [chosen, setChosen] = useState<CustomLanguage>("en");
-  const lang = languages.includes(chosen) ? chosen : "en";
+  const main = languages[0]!;
+  const [chosen, setChosen] = useState<CustomLanguage>(main);
+  const lang = languages.includes(chosen) ? chosen : main;
   const ids = useId();
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
 
@@ -139,6 +140,7 @@ export const CardImages = ({
           key={`${card.uid}-${lang}`}
           card={card}
           lang={lang}
+          main={main}
           image={draft.images[imageKey(card.id, lang)]}
           layout={layout}
           issues={issues}
@@ -153,6 +155,7 @@ export const CardImages = ({
 const LanguageImage = ({
   card,
   lang,
+  main,
   image,
   layout,
   issues,
@@ -161,6 +164,8 @@ const LanguageImage = ({
 }: {
   card: DraftCard;
   lang: CustomLanguage;
+  /** The set's main language: boxes can be copied from it. */
+  main: CustomLanguage;
   image: DraftImage | undefined;
   layout: CardLayout;
   issues: readonly DraftIssue[];
@@ -179,7 +184,8 @@ const LanguageImage = ({
     ...issuesAt(issues, `numberBoxes.${lang}`),
   ];
   const placed = placedBoxes(card, lang, layout);
-  const english = lang === "en" ? undefined : slotBoxes(card, "en", layout);
+  // Boxes can be copied from the set's main language.
+  const fromMain = lang === main ? undefined : slotBoxes(card, main, layout);
   const shape = orientation === "portrait" ? "962×1312" : "1312×962";
 
   async function onFile(event: React.ChangeEvent<HTMLInputElement>) {
@@ -281,8 +287,8 @@ const LanguageImage = ({
               onChange((c) => withSlotBoxes(c, lang, layout, boxes))
             }
             copyFrom={
-              english?.some(Boolean)
-                ? { label: LANGUAGE_NAMES.en, boxes: english }
+              fromMain?.some(Boolean)
+                ? { label: LANGUAGE_NAMES[main], boxes: fromMain }
                 : undefined
             }
           />

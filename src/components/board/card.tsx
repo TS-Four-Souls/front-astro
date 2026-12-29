@@ -765,7 +765,7 @@ const CustomTextCard = ({
   const shown = found?.set
     ? customDisplayLanguage(found.set.summary.languages, language)
     : "en";
-  const quote = (card?.i18n[shown] ?? card?.i18n.en)?.quote;
+  const quote = card?.i18n[shown]?.quote;
   const printed = card?.stats;
   const printedStats =
     printed?.healthPoints !== undefined && printed.attackPoints !== undefined

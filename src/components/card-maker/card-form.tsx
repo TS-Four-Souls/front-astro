@@ -21,6 +21,7 @@ import {
   idFromName,
   imageKey,
   issuesAt,
+  mainLanguage,
   orderedLanguages,
   readCard,
   renameCard,
@@ -108,7 +109,8 @@ export const CardForm = ({
   const ids = useId();
   const { analysis, layout, fields } = readCard(card);
   const languages = orderedLanguages(draft.languages);
-  const name = card.i18n.en?.name.trim() || card.id;
+  const main = languages[0]!;
+  const name = card.i18n[main]?.name.trim() || card.id;
   const at = (path: string) => issuesAt(issues, path);
   const other = issues.filter(
     (issue) =>
@@ -153,8 +155,8 @@ export const CardForm = ({
           c.uid === card.uid ? { ...c, i18n: { ...c.i18n, [lang]: text } } : c,
         ),
       };
-      // The id follows the English name until it is edited.
-      return lang === "en" && current.idFromName
+      // The id follows the name in the set's main language until it is edited.
+      return lang === main && current.idFromName
         ? renameCard(named, card.uid, idFromName(named, current, value))
         : named;
     });
@@ -265,7 +267,7 @@ export const CardForm = ({
                 { value: "", label: "None" },
                 ...eternals.map((c) => ({
                   value: c.id,
-                  label: `${c.i18n.en?.name.trim() || c.id} (${c.id})`,
+                  label: `${c.i18n[main]?.name.trim() || c.id} (${c.id})`,
                 })),
                 ...(card.eternalCard &&
                 !eternals.some((c) => c.id === card.eternalCard)
@@ -460,8 +462,9 @@ const IdField = ({
   onDraftChange: (update: (draft: Draft) => Draft) => void;
   onChange: (update: (card: DraftCard) => DraftCard) => void;
 }) => {
+  const main = mainLanguage(draft);
   const [text, setText] = useState(card.id);
-  // Renamed from elsewhere (the English name).
+  // Renamed from elsewhere (the name in the set's main language).
   useEffect(() => setText(card.id), [card.id]);
   const problem =
     text === card.id ? undefined : cardIdProblem(text, draft.cards, card.uid);
@@ -498,7 +501,7 @@ const IdField = ({
                   return renameCard(
                     followed,
                     card.uid,
-                    idFromName(followed, current, current.i18n.en?.name ?? ""),
+                    idFromName(followed, current, current.i18n[main]?.name ?? ""),
                   );
                 })
               }>

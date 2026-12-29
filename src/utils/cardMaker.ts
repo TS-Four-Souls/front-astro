@@ -268,13 +268,14 @@ export function cardIdProblem(
 
 /* New drafts and cards */
 
-export function newDraft(): Draft {
+/** A new set, in `language` (the page's, at first). */
+export function newDraft(language: CustomLanguage = "en"): Draft {
   return {
     version: DRAFT_VERSION,
     id: randomSetId(),
     name: "",
     author: "",
-    languages: ["en"],
+    languages: [language],
     cards: [],
     images: {},
   };
@@ -704,10 +705,30 @@ export function cardToManifest(
 }
 
 /** The set's languages, English first, each once. */
+/** The set's languages: its main one first (shown when a player's language is missing), then the others in order. */
 export function orderedLanguages(
   languages: readonly string[],
 ): CustomLanguage[] {
-  return LANGUAGES.filter((lang) => lang === "en" || languages.includes(lang));
+  const known = LANGUAGES.filter((lang) => languages.includes(lang));
+  const main =
+    LANGUAGES.find((lang) => lang === languages.find((l) => known.includes(l as CustomLanguage))) ?? "en";
+  return [main, ...known.filter((lang) => lang !== main)];
+}
+
+/** The set's main language: its first. */
+export function mainLanguage(draft: Pick<Draft, "languages">): CustomLanguage {
+  return orderedLanguages(draft.languages)[0]!;
+}
+
+/** A card's name in the set's main language, or its id. */
+export function draftCardName(card: DraftCard, draft: Pick<Draft, "languages">): string {
+  return card.i18n[mainLanguage(draft)]?.name.trim() || card.id;
+}
+
+/** Makes a declared language the set's main one. */
+export function setMainLanguage(draft: Draft, lang: CustomLanguage): Draft {
+  if (!draft.languages.includes(lang)) return draft;
+  return { ...draft, languages: orderedLanguages([lang, ...draft.languages]) };
 }
 
 /** The manifest the draft makes, not checked yet (validateDraft checks it). */
@@ -1030,9 +1051,9 @@ export function addLanguage(draft: Draft, lang: CustomLanguage): Draft {
   return { ...draft, languages: orderedLanguages([...draft.languages, lang]) };
 }
 
-/** The set without the language, and every card without its names, images and boxes in it. English stays. */
+/** The set without the language, and every card without its names, images and boxes in it. A set keeps one language at least. */
 export function removeLanguage(draft: Draft, lang: CustomLanguage): Draft {
-  if (lang === "en") return draft;
+  if (draft.languages.length <= 1 || !draft.languages.includes(lang)) return draft;
   const images = { ...draft.images };
   for (const card of draft.cards) delete images[imageKey(card.id, lang)];
   const without = <T>(record: Partial<Record<CustomLanguage, T>>) => {
@@ -1165,7 +1186,7 @@ export function manifestToDraft(
 
     const valid = customCardIdSchema.safeParse(rawId).success;
     const cardId = uniqueCardId(
-      valid ? rawId : slugify(i18n.en?.name || rawId || `card ${index + 1}`),
+      valid ? rawId : slugify(i18n[languages[0]!]?.name || rawId || `card ${index + 1}`),
       draft.cards,
     );
     if (cardId !== rawId)

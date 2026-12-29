@@ -19,12 +19,16 @@ import {
   deleteCard,
   duplicateCard,
   issuesAt,
+  draftCardName,
   languageHasData,
+  mainLanguage,
   manifestToDraft,
   newCard,
   newDraft,
   randomSetId,
+  orderedLanguages,
   removeLanguage,
+  setMainLanguage,
   typeLabel,
   updateCard,
   validateDraft,
@@ -73,7 +77,7 @@ const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 const hasContent = (draft: Draft) =>
   draft.cards.length > 0 || draft.name.trim() !== "";
-const cardName = (card: DraftCard) => card.i18n.en?.name.trim() || card.id;
+
 
 export const CardMakerPage = () => {
   const ids = useId();
@@ -241,7 +245,7 @@ export const CardMakerPage = () => {
   const askDelete = (target: DraftCard) =>
     setDialog(
       <ConfirmDialog
-        title={`Delete "${cardName(target)}"?`}
+        title={`Delete "${draftCardName(target, draft)}"?`}
         confirmLabel="Delete"
         onCancel={close}
         onConfirm={() => {
@@ -568,7 +572,7 @@ export const CardMakerPage = () => {
                             : "hover:bg-taupe-700",
                         )}>
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate">{cardName(c)}</span>
+                          <span className="block truncate">{draftCardName(c, draft)}</span>
                           <span className="block truncate text-xs text-taupe-300">
                             {typeLabel(c)}
                           </span>
@@ -711,29 +715,46 @@ const SetFields = ({
           Languages
         </span>
         <div className="flex flex-wrap gap-4">
-          {LANGUAGES.map((lang) => (
-            <label
-              key={lang}
-              className={cn(
-                "flex items-center gap-2 text-sm",
-                lang === "en" ? "text-taupe-300" : "cursor-pointer",
-              )}>
-              <input
-                type="checkbox"
-                checked={draft.languages.includes(lang)}
-                disabled={lang === "en"}
-                onChange={(e) => onToggleLanguage(lang, e.target.checked)}
-                className="size-4 accent-amber-400"
-              />
-              {LANGUAGE_NAMES[lang]}
-            </label>
-          ))}
+          {LANGUAGES.map((lang) => {
+            // A set keeps one language at least.
+            const last =
+              draft.languages.length === 1 && draft.languages.includes(lang);
+            return (
+              <label
+                key={lang}
+                className={cn(
+                  "flex items-center gap-2 text-sm",
+                  last ? "text-taupe-300" : "cursor-pointer",
+                )}>
+                <input
+                  type="checkbox"
+                  checked={draft.languages.includes(lang)}
+                  disabled={last}
+                  onChange={(e) => onToggleLanguage(lang, e.target.checked)}
+                  className="size-4 accent-amber-400"
+                />
+                {LANGUAGE_NAMES[lang]}
+              </label>
+            );
+          })}
         </div>
+        <SelectField
+          label="Main language"
+          className="max-w-60"
+          value={mainLanguage(draft)}
+          options={orderedLanguages(draft.languages).map((lang) => ({
+            value: lang,
+            label: LANGUAGE_NAMES[lang],
+          }))}
+          onChange={(lang) =>
+            onChange((d) => setMainLanguage(d, lang as CustomLanguage))
+          }
+        />
         <p id={`${ids}-languages-hint`} className="text-xs text-taupe-400">
-          English is always there: players in another language see it. Each
-          language added needs, for every card, its name (and quote), its own
-          image and its boxes. Effect text in other languages comes from the
-          game.
+          Players whose language the set lacks see its cards in its main
+          language. Each language needs, for every card, its name (and quote),
+          its own image and its boxes. Abilities are written with the effect
+          editor, whatever the languages.
         </p>
         <IssueList issues={languageIssues} />
       </div>
@@ -848,7 +869,7 @@ const Problems = ({
             type="button"
             onClick={() => onSelect(card.uid)}
             className="cursor-pointer font-bold text-amber-100 underline decoration-amber-300/50 hover:text-amber-50">
-            {cardName(card)}
+            {draftCardName(card, draft)}
             <span className="sr-only">: open the card</span>
           </button>
           <ul className="list-disc pl-5 text-sm text-red-200">
