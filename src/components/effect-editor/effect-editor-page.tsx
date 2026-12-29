@@ -2,21 +2,72 @@ import {
   validateCard,
   type AbilityNode,
   type CardKind,
+  type CatalogueIssue,
 } from "@/shared/effectCatalogue";
 import { readAbility, type AbilityReading } from "@/shared/effectEditor";
 import { cn } from "@/utils/cn";
 import { useMemo, useRef, useState } from "react";
 import { AbilityField } from "./ability-field";
 
-const KINDS: { kind: CardKind; label: string; about: string }[] = [
+/** The kinds of card to choose from: a trinket is a loot card with its tag. */
+type Kind = Exclude<CardKind, "trinket">;
+
+const KINDS: { kind: Kind; label: string; about: string }[] = [
   { kind: "item", label: "Item", about: "a treasure, starting item or character" },
-  { kind: "trinket", label: "Trinket", about: "a loot card that stays in play" },
   { kind: "loot", label: "Loot", about: "played from the hand" },
   { kind: "monster", label: "Monster", about: "in a monster slot" },
   { kind: "event", label: "Event", about: "a monster deck card that happens" },
   { kind: "curse", label: "Curse", about: "given to a player" },
   { kind: "room", label: "Room", about: "in a room slot" },
 ];
+
+type Tag = "trinket" | "ambush" | "guppy" | "eternal" | "indomitable";
+
+/** The tags of a custom card (customCards.ts), on the kinds of card that have them. */
+const TAGS: { tag: Tag; label: string; kinds: Kind[]; about: string }[] = [
+  {
+    tag: "trinket",
+    label: "Trinket",
+    kinds: ["loot"],
+    about:
+      "Played, it stays in play as an item: its abilities are lasting abilities or triggers.",
+  },
+  {
+    tag: "ambush",
+    label: "Ambush",
+    kinds: ["loot"],
+    about:
+      "Played, it goes into a monster slot not being attacked as a monster, which the active player must attack. The card also needs HP, attack and evasion, and its rewards.",
+  },
+  {
+    tag: "guppy",
+    label: "Guppy",
+    kinds: ["item", "loot"],
+    about:
+      "Counts for the Soul of Guppy (2 guppy items) and for the effects that look for a guppy item.",
+  },
+  {
+    tag: "eternal",
+    label: "Eternal",
+    kinds: ["item", "loot", "event"],
+    about:
+      "Effects about non-eternal items (destroy, steal, swap, reroll…) can't pick it. A loot card is eternal as a trinket or once it becomes an item, an event once it becomes an item. A character's starting item is eternal by its type.",
+  },
+  {
+    tag: "indomitable",
+    label: "Indomitable",
+    kinds: ["monster"],
+    about: "Never covers a monster: it goes into a new monster slot.",
+  },
+];
+
+/** "Ambush" is written as an ability of its own, as on official cards: the tag adds it or takes it away. */
+const AMBUSH = "Ambush";
+const isAmbush = (tree: AbilityNode | undefined) =>
+  tree?.kind === "play" &&
+  tree.effect.kind === "leaf" &&
+  tree.effect.id === "ambush";
+const BECOMES_ITEM = /\bbecomes an item\b/i;
 
 interface Ability {
   key: number;
@@ -28,10 +79,16 @@ interface Ability {
  * at the cursor. Nothing typed outside the catalogue is taken: an ability counts once it reads as one of its trees.
  */
 export const EffectEditorPage = () => {
-  const [kind, setKind] = useState<CardKind>("item");
+  const [kind, setKind] = useState<Kind>("item");
+  const [tags, setTags] = useState<Partial<Record<Tag, boolean>>>({});
   const [abilities, setAbilities] = useState<Ability[]>([{ key: 0, text: "" }]);
   const [copied, setCopied] = useState(false);
   const keys = useRef(1);
+
+  const offered = TAGS.filter((t) => t.kinds.includes(kind));
+  const trinket = kind === "loot" && tags.trinket === true;
+  /** The kind of card the catalogue reads the abilities for. */
+  const cardKind: CardKind = trinket ? "trinket" : kind;
 
   // An event that "enters play as an item": its other abilities are an item's.
   const entersAsItem = useMemo(
@@ -43,12 +100,44 @@ export const EffectEditorPage = () => {
   const kindOf = (i: number): CardKind =>
     entersAsItem && entersAsItem.some(Boolean) && !entersAsItem[i]
       ? "item"
-      : kind;
+      : cardKind;
 
   const readings = useMemo(
     () => abilities.map((a, i) => readAbility(a.text, kindOf(i))),
-    [abilities, kind, entersAsItem],
+    [abilities, cardKind, entersAsItem],
   );
+  const ambush =
+    kind === "loot" && readings.some((r) => isAmbush(r.readings[0]?.tree));
+  const on = (tag: Tag) =>
+    tag === "ambush"
+      ? ambush
+      : offered.some((t) => t.tag === tag) && tags[tag] === true;
+
+  const toggle = (tag: Tag) => {
+    if (tag === "ambush") {
+      if (ambush)
+        setAbilities((list) => {
+          const rest = list.filter(
+            (_, i) => !isAmbush(readings[i]?.readings[0]?.tree),
+          );
+          return rest.length > 0 ? rest : [{ key: keys.current++, text: "" }];
+        });
+      else
+        setAbilities((list) => [
+          ...list.filter((a) => a.text.trim() !== ""),
+          { key: keys.current++, text: AMBUSH },
+        ]);
+      return;
+    }
+    setTags((t) => ({ ...t, [tag]: !t[tag] }));
+  };
+  /** Why a tag can't be set with the others. */
+  const blocked = (tag: Tag): string | undefined =>
+    tag === "ambush" && trinket
+      ? "A trinket stays in play: it can't also go into a monster slot."
+      : tag === "trinket" && ambush
+        ? "An ambush card goes into a monster slot: it can't also stay in play."
+        : undefined;
 
   const written = abilities
     .map((a, i) => ({ text: a.text, reading: readings[i]!, index: i }))
@@ -57,13 +146,33 @@ export const EffectEditorPage = () => {
   const trees: AbilityNode[] = valid
     ? written.map((a) => a.reading.readings[0]!.tree)
     : [];
-  const cardIssues =
-    valid && trees.length > 0 ? validateCard(trees, kind) : [];
   const effectOutcome = written.map(
     (a) => a.reading.readings[0]?.text ?? a.text.trim(),
   );
+  const becomesItem = effectOutcome.some((t) => BECOMES_ITEM.test(t));
+  // The tags' rules (customCards.ts), as the server checks them.
+  const tagIssues = [
+    on("eternal") && kind === "loot" && !trinket && !becomesItem
+      ? "Eternal: only a trinket, or a loot card that becomes an item, is eternal."
+      : undefined,
+    on("eternal") && kind === "event" && !becomesItem
+      ? "Eternal: only an event that becomes an item is eternal."
+      : undefined,
+  ].filter((m): m is string => m !== undefined);
+  const cardIssues = [
+    ...(valid && trees.length > 0 ? validateCard(trees, cardKind) : []),
+    ...tagIssues.map((message): CatalogueIssue => ({ path: [], message })),
+  ];
   const soul =
     kind === "monster" && trees.some((t) => t.kind === "soul");
+  /** The card's fields this page writes: its tags and its abilities. */
+  const fields = {
+    ...(trinket ? { trinket: true } : {}),
+    ...(on("guppy") ? { guppy: true } : {}),
+    ...(on("eternal") ? { eternal: true } : {}),
+    ...(on("indomitable") ? { indomitable: true } : {}),
+    effectOutcome,
+  };
 
   const setText = (i: number, text: string) =>
     setAbilities((list) =>
@@ -71,7 +180,7 @@ export const EffectEditorPage = () => {
     );
 
   const copy = async () => {
-    await navigator.clipboard.writeText(JSON.stringify(effectOutcome, null, 2));
+    await navigator.clipboard.writeText(JSON.stringify(fields, null, 2));
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
@@ -112,6 +221,52 @@ export const EffectEditorPage = () => {
           <p className="text-sm text-taupe-300">
             {KINDS.find((k) => k.kind === kind)!.about}
           </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <h3 className="mr-1 text-sm text-taupe-300 uppercase">Tags</h3>
+            {offered.length === 0 && (
+              <span className="text-sm text-taupe-400">
+                none for this kind of card
+              </span>
+            )}
+            {offered.map((t) => {
+              const set = on(t.tag);
+              const why = blocked(t.tag);
+              return (
+                <button
+                  key={t.tag}
+                  type="button"
+                  role="switch"
+                  aria-checked={set}
+                  disabled={why !== undefined && !set}
+                  title={why ?? t.about}
+                  onClick={() => toggle(t.tag)}
+                  className={cn(
+                    "flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm transition-colors",
+                    set
+                      ? "border-amber-300/70 bg-amber-300/15 text-amber-100"
+                      : "border-taupe-600 text-taupe-200 hover:border-taupe-400",
+                    why !== undefined && !set
+                      ? "cursor-not-allowed opacity-40"
+                      : "cursor-pointer",
+                  )}>
+                  <span
+                    className={cn(
+                      "size-2 rounded-full",
+                      set ? "bg-amber-300" : "bg-taupe-500",
+                    )}
+                  />
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
+          {offered
+            .filter((t) => on(t.tag))
+            .map((t) => (
+              <p key={t.tag} className="text-sm text-taupe-300">
+                <span className="text-amber-100">{t.label}:</span> {t.about}
+              </p>
+            ))}
         </section>
 
         <section className="flex flex-col gap-5">
@@ -177,7 +332,7 @@ export const EffectEditorPage = () => {
 
         <section className="flex flex-col gap-2">
           <div className="flex items-center gap-3">
-            <h2 className="text-sm text-taupe-300 uppercase">effectOutcome</h2>
+            <h2 className="text-sm text-taupe-300 uppercase">Card fields</h2>
             <span
               className={cn(
                 "text-xs",
@@ -199,7 +354,7 @@ export const EffectEditorPage = () => {
             </button>
           </div>
           <pre className="overflow-x-auto rounded-md bg-taupe-900 p-3 text-xs whitespace-pre-wrap text-taupe-100">
-            {JSON.stringify(effectOutcome, null, 2)}
+            {JSON.stringify(fields, null, 2)}
           </pre>
         </section>
       </main>
