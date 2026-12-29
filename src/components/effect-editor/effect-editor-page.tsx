@@ -44,14 +44,14 @@ const TAGS: { tag: Tag; label: string; kinds: Kind[]; about: string }[] = [
     label: "Guppy",
     kinds: ["item", "loot"],
     about:
-      "Counts for the Soul of Guppy (2 guppy items) and for the effects that look for a guppy item.",
+      "Counts for the Soul of Guppy (2 guppy items; a guppy character counts) and for the effects that look for a guppy item.",
   },
   {
     tag: "eternal",
     label: "Eternal",
-    kinds: ["item", "loot", "event"],
+    kinds: ["item", "loot", "monster", "event"],
     about:
-      "Effects about non-eternal items (destroy, steal, swap, reroll…) can't pick it. A loot card is eternal as a trinket or once it becomes an item, an event once it becomes an item. A character's starting item is eternal by its type.",
+      "Effects about non-eternal items (destroy, steal, swap, reroll…) can't pick it. A loot card is eternal as a trinket or once it becomes an item, an event once it becomes an item, a monster once it becomes an item when it dies. A character's starting item is eternal by its type.",
   },
   {
     tag: "indomitable",
@@ -174,6 +174,9 @@ export const EffectEditorPage = () => {
       : undefined,
     on("eternal") && kind === "event" && !becomesItem
       ? "An event can be eternal only if it becomes an item (\"When this enters play, it becomes an item. …\" or \"This becomes an item with …\")."
+      : undefined,
+    on("eternal") && kind === "monster" && !becomesItem
+      ? "A monster can be eternal only if it becomes an item (\"When this dies, it becomes an item with …\"): eternal is about that item."
       : undefined,
   ].filter((m): m is string => m !== undefined);
   const cardIssues = [
