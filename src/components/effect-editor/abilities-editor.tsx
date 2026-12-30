@@ -31,6 +31,8 @@ export interface AbilitiesEditorProps {
   onAbilitiesChange: (abilities: string[]) => void;
   /** The tags this card can have, of those its kind has (a character: Guppy only). All by default. */
   allowedTags?: readonly Tag[];
+  /** A character: nothing may move it. */
+  character?: boolean;
 }
 
 export interface AbilitiesEditor {
@@ -59,6 +61,7 @@ export function useAbilitiesEditor(
     onTagsChange,
     onAbilitiesChange,
     allowedTags,
+    character,
   } = props;
   const ids = useId();
   const keys = useRef<number[]>([]);
@@ -71,8 +74,8 @@ export function useAbilitiesEditor(
     keys.current.length = abilities.length;
 
   const analysis = useMemo(
-    () => analyzeAbilities(kind, tags, abilities, allowedTags),
-    [kind, tags, abilities, allowedTags],
+    () => analyzeAbilities(kind, tags, abilities, allowedTags, character),
+    [kind, tags, abilities, allowedTags, character],
   );
 
   const toggle = (tag: Tag) => {

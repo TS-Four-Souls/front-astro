@@ -1,4 +1,5 @@
 import type { InPlayMeCard, SelectionItem } from "@/shared/api";
+import { closedChoices } from "@/shared/api";
 import { HotkeyScope } from "@/utils/hotkey";
 import { socket } from "@/utils/socket";
 import { useEffect, useRef } from "react";
@@ -136,7 +137,11 @@ export const Me = () => {
                   onSubmit: (additionalSelections) => {
                     activateCard(effectIndex, [
                       ...selections,
-                      ...additionalSelections,
+                      // Fewer than the maximum closes this selector.
+                      ...closedChoices(
+                        additionalSelections,
+                        response.response.max,
+                      ),
                     ]);
                     removePrompt(promptId);
                   },

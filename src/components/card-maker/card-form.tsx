@@ -41,6 +41,7 @@ import { useEffect, useId, useState } from "react";
 import { useLanguageContext } from "../contexts/language-context";
 import { AbilitiesEditor } from "../effect-editor/abilities-editor";
 import { CardImages } from "./card-images";
+import { CardPreview } from "./card-preview";
 import {
   FieldGroup,
   IssueList,
@@ -468,6 +469,7 @@ export const CardForm = ({
           tags={card.tags}
           abilities={card.abilities}
           allowedTags={allowedTags(card)}
+          character={card.type === "character"}
           onTagsChange={(tags) => onChange((c) => ({ ...c, tags }))}
           onAbilitiesChange={(abilities) =>
             onChange((c) => ({ ...c, abilities }))
@@ -485,6 +487,8 @@ export const CardForm = ({
         onImage={setImage}
         onChange={onChange}
       />
+
+      <CardPreview draft={draft} card={card} />
     </article>
   );
 };

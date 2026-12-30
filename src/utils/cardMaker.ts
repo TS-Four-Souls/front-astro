@@ -589,6 +589,7 @@ export function readCard(card: DraftCard): CardReading {
       card.tags,
       card.abilities,
       allowedTags(card),
+      card.type === "character",
     );
     reading = {
       analysis,

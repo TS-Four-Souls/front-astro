@@ -146,12 +146,14 @@ export interface AbilitiesAnalysis {
 /**
  * Reads a card's abilities (one text per block, empty ones included) for its kind and tags.
  * @param allowed the tags this card can have, of those its kind has (a character has only Guppy). All by default.
+ * @param character a character, read as an item that nothing moves (validateCard).
  */
 export function analyzeAbilities(
   kind: EditorKind,
   tags: TagValues,
   abilities: readonly string[],
   allowed?: readonly Tag[],
+  character = false,
 ): AbilitiesAnalysis {
   const offered = TAGS.filter(
     (t) =>
@@ -223,7 +225,9 @@ export function analyzeAbilities(
     }),
   );
   const cardIssues: EditorIssue[] = [
-    ...(valid && trees.length > 0 ? validateCard(trees, cardKind) : []),
+    ...(valid && trees.length > 0
+      ? validateCard(trees, cardKind, { character })
+      : []),
     ...tagIssues.map((message): EditorIssue => ({ path: [], message })),
   ];
   const soul = kind === "monster" && trees.some((t) => t.kind === "soul");

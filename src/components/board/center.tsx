@@ -1,4 +1,5 @@
 import type { Card, InPlayMeCard, SelectionItem } from "@/shared/api";
+import { closedChoices } from "@/shared/api";
 import { socket } from "@/utils/socket";
 import { CardType } from "./card";
 import { CardHoverPreview } from "./card-hover-preview";
@@ -79,7 +80,11 @@ export const Center = () => {
                   onSubmit: (additionalSelections) => {
                     activateCard(effectIndex, [
                       ...selections,
-                      ...additionalSelections,
+                      // Fewer than the maximum closes this selector.
+                      ...closedChoices(
+                        additionalSelections,
+                        response.response.max,
+                      ),
                     ]);
                     removePrompt(promptId);
                   },

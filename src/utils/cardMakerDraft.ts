@@ -146,6 +146,31 @@ export async function loadDraft(): Promise<Draft | null> {
   return draft;
 }
 
+/* Other tabs */
+
+/** This tab, in the messages that say a tab saved the draft. */
+const TAB = Math.random().toString(36).slice(2);
+let channel: BroadcastChannel | null | undefined;
+const tabs = (): BroadcastChannel | null =>
+  (channel ??=
+    typeof BroadcastChannel === "undefined"
+      ? null
+      : new BroadcastChannel(DB_NAME));
+
+/** Calls `listener` each time another tab of the card maker saves or clears the draft. Returns what stops it. */
+export function onDraftChangedElsewhere(listener: () => void): () => void {
+  const c = tabs();
+  if (c === null) return () => {};
+  const onMessage = (event: MessageEvent) => {
+    if ((event.data as { savedBy?: string } | null)?.savedBy !== TAB)
+      listener();
+  };
+  c.addEventListener("message", onMessage);
+  return () => c.removeEventListener("message", onMessage);
+}
+
+const announce = () => tabs()?.postMessage({ savedBy: TAB });
+
 let queue: Promise<unknown> = Promise.resolve();
 
 /** Saves the draft (one save at a time, in order). Throws DraftStorageUnavailable, or the browser's error (no room left). */
@@ -177,6 +202,7 @@ async function write(draft: Draft): Promise<void> {
   stored = new Map(
     Object.entries(images).map(([key, image]) => [key, image.blob]),
   );
+  announce();
 }
 
 /** Deletes the saved draft and its images (after the saves already asked for). */
@@ -194,6 +220,7 @@ async function erase(): Promise<void> {
   transaction.objectStore(IMAGES).clear();
   await finished;
   stored = new Map();
+  announce();
 }
 
 /* Images */

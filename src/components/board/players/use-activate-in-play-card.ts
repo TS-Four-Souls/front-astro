@@ -1,4 +1,5 @@
 import type { InPlayCard, SelectionItem } from "@/shared/api";
+import { closedChoices } from "@/shared/api";
 import { socket } from "@/utils/socket";
 import { useLanguageContext } from "@/components/contexts/language-context";
 import { usePromptContext } from "../contexts/prompt-context";
@@ -58,7 +59,11 @@ export const useActivateInPlayCard = () => {
                   onSubmit: (additionalSelections) => {
                     activateCard(effectIndex, [
                       ...selections,
-                      ...additionalSelections,
+                      // Fewer than the maximum closes this selector.
+                      ...closedChoices(
+                        additionalSelections,
+                        response.response.max,
+                      ),
                     ]);
                     removePrompt(promptId);
                   },

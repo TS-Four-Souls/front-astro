@@ -1,4 +1,5 @@
 import type { SelectionItem } from "@/shared/api";
+import { closedChoices } from "@/shared/api";
 import { socket } from "@/utils/socket";
 import { useLanguageContext } from "../contexts/language-context";
 import { usePromptContext } from "./contexts/prompt-context";
@@ -43,7 +44,11 @@ export const usePlayLootCard = () => {
                 onSubmit: (additionalSelections) => {
                   playCard(type, index, [
                     ...selections,
-                    ...additionalSelections,
+                    // Fewer than the maximum closes this selector.
+                    ...closedChoices(
+                      additionalSelections,
+                      response.response.max,
+                    ),
                   ]);
                   removePrompt(promptId);
                 },

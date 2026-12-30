@@ -46,6 +46,7 @@ import {
   clearDraft,
   draftToArchive,
   loadDraft,
+  onDraftChangedElsewhere,
   saveDraft,
 } from "@/utils/cardMakerDraft";
 import { cn } from "@/utils/cn";
@@ -63,7 +64,7 @@ import {
   useLanguageContext,
 } from "../contexts/language-context";
 import { CardForm } from "./card-form";
-import { ConfirmDialog, IssuesDialog } from "./dialog";
+import { ConfirmDialog, Dialog, DialogButton, IssuesDialog } from "./dialog";
 import {
   FieldGroup,
   IssueList,
@@ -123,6 +124,9 @@ const CardMaker = () => {
   const [status, setStatus] = useState<SerializedTranslation | null>(null);
   const [newType, setNewType] = useState<CustomCardType>("loot");
   const lastSaved = useRef<Draft | null>(null);
+  /** Another tab saved the set since this one opened it: this one doesn't save over it until it opens that version. */
+  const [elsewhere, setElsewhere] = useState(false);
+  const stale = useRef(false);
   const latest = useRef<Draft | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const form = useRef<HTMLDivElement>(null);
@@ -153,8 +157,39 @@ const CardMaker = () => {
     };
   }, []);
 
+  // Another tab saved the set (two tabs open): this one stops saving, or the last to save would win.
+  useEffect(
+    () =>
+      onDraftChangedElsewhere(() => {
+        stale.current = true;
+        setElsewhere(true);
+      }),
+    [],
+  );
+  const openLatest = () =>
+    loadDraft().then(
+      (saved) => {
+        stale.current = false;
+        lastSaved.current = saved;
+        const opened = saved ?? newDraft(pageLanguage);
+        setDraft(opened);
+        setSelected((uid) =>
+          opened.cards.some((c) => c.uid === uid)
+            ? uid
+            : (opened.cards[0]?.uid ?? null),
+        );
+        setElsewhere(false);
+        setSaving("saved");
+      },
+      (error: unknown) => {
+        setSaving("failed");
+        setSaveError(errorText(error));
+      },
+    );
+
   // Saved a moment after each change.
   const persist = useCallback((d: Draft) => {
+    if (stale.current) return;
     setSaving("saving");
     saveDraft(d).then(
       () => {
@@ -169,12 +204,17 @@ const CardMaker = () => {
   }, []);
   useEffect(() => {
     latest.current = draft;
-    if (draft === null || storage !== "ready" || draft === lastSaved.current)
+    if (
+      draft === null ||
+      storage !== "ready" ||
+      elsewhere ||
+      draft === lastSaved.current
+    )
       return;
     setSaving("pending");
     const timer = setTimeout(() => persist(draft), SAVE_AFTER);
     return () => clearTimeout(timer);
-  }, [draft, storage, persist]);
+  }, [draft, storage, elsewhere, persist]);
 
   // Saved at once when the page is left or hidden; without storage, leaving asks first.
   useEffect(() => {
@@ -682,6 +722,18 @@ const CardMaker = () => {
         />
       </main>
       {dialog}
+      {elsewhere && (
+        <Dialog
+          title={t("cardMaker.otherTab.title")}
+          onCancel={() => {}}
+          actions={
+            <DialogButton onClick={openLatest}>
+              {t("cardMaker.otherTab.open")}
+            </DialogButton>
+          }>
+          <p>{t("cardMaker.otherTab.body")}</p>
+        </Dialog>
+      )}
     </div>
   );
 };
