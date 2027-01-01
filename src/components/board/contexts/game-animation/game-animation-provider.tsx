@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -644,21 +645,39 @@ export const GameAnimationProvider = ({
     setCoinBursts((prev) => prev.filter((c) => c.id !== id));
   }, []);
 
+  // The same object at every render (its functions never change): a ghost or a coin finishing its animation re-renders
+  // this provider, not every component that registers an element.
+  const contextValue = useMemo(
+    () => ({
+      setStackEl,
+      registerLootDeckEl,
+      registerTreasureDeckEl,
+      registerTreasureShopPileEl,
+      registerMonsterSlotEl,
+      registerBonusSoulPileEl,
+      registerMeHandCardEl,
+      registerInPlayCardEl,
+      registerOpponentHandPile,
+      registerPlayerAnchor,
+      registerAnimationRoot,
+    }),
+    [
+      setStackEl,
+      registerLootDeckEl,
+      registerTreasureDeckEl,
+      registerTreasureShopPileEl,
+      registerMonsterSlotEl,
+      registerBonusSoulPileEl,
+      registerMeHandCardEl,
+      registerInPlayCardEl,
+      registerOpponentHandPile,
+      registerPlayerAnchor,
+      registerAnimationRoot,
+    ],
+  );
+
   return (
-    <GameAnimationContext.Provider
-      value={{
-        setStackEl,
-        registerLootDeckEl,
-        registerTreasureDeckEl,
-        registerTreasureShopPileEl,
-        registerMonsterSlotEl,
-        registerBonusSoulPileEl,
-        registerMeHandCardEl,
-        registerInPlayCardEl,
-        registerOpponentHandPile,
-        registerPlayerAnchor,
-        registerAnimationRoot,
-      }}>
+    <GameAnimationContext.Provider value={contextValue}>
       {children}
       <AnimationsFromState
         bridgeRef={bridgeRef}
